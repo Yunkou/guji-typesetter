@@ -1,4 +1,4 @@
-//! 古籍排版 · 应用外壳。
+//! 誊录（Tenglu）· 应用外壳。
 //!
 //! 这一层只做两件事：把源文本交给引擎，把引擎的显示列表画到 NSH Canvas。
 //! 排版规则全在 `guji-engine` 里，这里一条都没有。
@@ -43,7 +43,7 @@ pub fn App() -> impl IntoElement {
         .p_safe_area()
         .gap_6()
         .child(
-            text("誊录")
+            text("誊录 · Tenglu")
                 .font_family(SERIF.family)
                 .text_size(px(20.0)),
         )

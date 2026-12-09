@@ -1,6 +1,6 @@
 {
-  "name": "古籍排版",
-  "id": "com.example.app",
+  "name": "誊录",
+  "id": "dev.tenglu.app",
   "version": "1.0.0",
   "build": 1,
   "rust": ".",

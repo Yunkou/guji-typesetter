@@ -1,4 +1,4 @@
-# guji-typesetter · 项目规则
+# 誊录 Tenglu · 项目规则
 
 ## 架构
 

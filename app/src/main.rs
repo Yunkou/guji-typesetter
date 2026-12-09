@@ -15,9 +15,9 @@ fn main() -> impl std::process::Termination {
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<nsh_app_app::App>()),
         platform::AppOptions {
-            title: "古籍排版".to_owned(),
+            title: "誊录".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
-            app_id: "com.example.app".to_owned(),
+            app_id: "dev.tenglu.app".to_owned(),
             size: (480, 640),
             ..Default::default()
         },
