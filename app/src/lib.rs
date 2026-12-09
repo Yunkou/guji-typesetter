@@ -5,7 +5,13 @@
 
 use guji_engine::{DisplayList, Item, PageSpec, VerticalGrid};
 use nsh_base::theme;
+use nsh_core::canvas::CanvasTextBaseline;
+use nsh_core::element::FontAsset;
 use nsh_core::prelude::*;
+
+/// 内置字体：思源宋体 SC（SIL OFL 1.1）。古籍刻本用宋（明）体，
+/// luatex-cn 的字体探测也把它排在 serif 首位。
+const SERIF: FontAsset = asset!("fonts/SourceHanSerifSC-Regular.woff2");
 
 const SOURCE: &str = "天地玄黄宇宙洪荒日月盈昃辰宿列张";
 const COLUMNS: u32 = 5;
@@ -18,6 +24,7 @@ const JUDOU_RED: u32 = 0xc0392b;
 /// `app/native` (`README.md`, "Adding a TSX entry").
 #[native_module("app/native")]
 fn native(registry: &mut Registry) {
+    registry.assets(assets!());
     registry.register::<App>();
 }
 
@@ -35,7 +42,11 @@ pub fn App() -> impl IntoElement {
         .justify_center()
         .p_safe_area()
         .gap_6()
-        .child(text("古籍排版").text_size(px(20.0)))
+        .child(
+            text("誊录")
+                .font_family(SERIF.family)
+                .text_size(px(20.0)),
+        )
         .child(
             canvas(move || paint(&page, ink()))
                 .size(px(COLUMNS as f32 * FONT_SIZE))
@@ -44,18 +55,23 @@ pub fn App() -> impl IntoElement {
 }
 
 /// 引擎原点在版心右上角、x 向左增长；Canvas 原点在左上角、x 向右增长。
+///
+/// `fill_text` 的 y 是基线，不是字格顶边。用 Middle 基线比字格中心，字才落在格子里。
 fn paint(page: &DisplayList, ink: Hsla) -> Painter {
     let block_width = COLUMNS as f32 * FONT_SIZE;
     let flip = |x: f32| block_width - x;
 
     page.items
         .iter()
-        .fold(Painter::new().font(&format!("{FONT_SIZE}px serif")), |painter, item| {
-            match item {
+        .fold(
+            Painter::new()
+                .font(&format!("{FONT_SIZE}px '{}'", SERIF.family))
+                .text_baseline(CanvasTextBaseline::Middle),
+            |painter, item| match item {
                 Item::Glyph(glyph) => painter.fill_color(ink).fill_text(
                     &glyph.ch.to_string(),
                     flip(glyph.origin.x + glyph.size),
-                    glyph.origin.y,
+                    glyph.origin.y + glyph.size / 2.0,
                 ),
                 Item::Stroke(stroke) => painter
                     .begin_path()
@@ -64,6 +80,6 @@ fn paint(page: &DisplayList, ink: Hsla) -> Painter {
                     .line_width(stroke.width)
                     .stroke_color(rgb(JUDOU_RED))
                     .stroke(),
-            }
-        })
+            },
+        )
 }
