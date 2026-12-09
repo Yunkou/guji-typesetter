@@ -1,0 +1,41 @@
+# 古籍排版 · guji-typesetter
+
+面向古籍整理与复刻的桌面排版工具。以现代输入（简体/繁体文本 + 现代标点）为源，按传统刻本版式输出竖排、句读圈点、带版心鱼尾的页面。
+
+**核心原则**：源文本始终保留现代标点。句读、圈点等古籍形态在**渲染期**映射，同一份源可在「现代整理本」与「影刻本」之间切换。
+
+## 目录
+
+```
+app/        NSH (Rust) 桌面应用：窗口、工具栏、预览
+crates/     排版引擎：纯 Rust，无 UI 依赖
+wiki/       开发者日记的源文件（同步到 GitHub Wiki）
+```
+
+## 关键约束：引擎不依赖渲染器
+
+NSH 提供屏幕绘制，**没有 PDF/SVG 导出**。所以引擎只产出「已定位字形 + 路径」的显示列表（display list），不含任何渲染器代码：
+
+```
+源文本 ─→ 引擎 ─→ DisplayList ─┬─→ NSH Canvas        屏幕预览
+                              └─→ SVG / PDF 写出器    出版输出
+```
+
+这条约束同时让引擎可以在 `cargo test` 里做坐标级黄金比对，对齐 [luatex-cn](https://github.com/open-guji/luatex-cn) 那 119 条 PDF 度量断言。
+
+## 开发
+
+需要 [NSH](https://nsh.dev/docs/rust) 0.8.x 与 Rust 1.99+。
+
+```sh
+cargo run --manifest-path app/Cargo.toml   # 桌面窗口
+nsh test                                   # 无头 UI 测试
+cargo test                                 # 引擎单元测试
+```
+
+## 参考
+
+- [luatex-cn](https://github.com/open-guji/luatex-cn) — 古籍版式最完整的开源实现，含 CLREQ 符合度矩阵
+- [tiqian-rs](https://github.com/tiqian-cjk/tiqian-rs) — Rust CJK 排印库
+- [W3C CLREQ](https://www.w3.org/TR/clreq/) — 中文排版需求
+- 开发者日记见 [Wiki](https://github.com/Yunkou/guji-typesetter/wiki)

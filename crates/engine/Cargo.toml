@@ -1,0 +1,8 @@
+[package]
+name = "guji-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "古籍竖排布局引擎：源文本 → 已定位字形显示列表"
+
+[dependencies]
