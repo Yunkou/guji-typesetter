@@ -3,6 +3,7 @@
   "id": "dev.tenglu.app",
   "version": "1.0.0",
   "build": 1,
+  "icon": "assets/icon/icon.png",
   "rust": ".",
   "root": "App"
 }
