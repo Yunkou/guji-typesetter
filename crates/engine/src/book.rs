@@ -64,6 +64,10 @@ pub struct RulingSpec {
     pub gap: f32,
     /// 界行线宽
     pub line_width: f32,
+    /// 版框、版心边线与鱼尾的颜色。`None` 跟 `kind` 走（见 [`RulingKind::frame_color`]）
+    pub frame_color: Option<Color>,
+    /// 界行颜色。`None` 跟 `kind` 走；`kind` 为 [`RulingKind::None`] 时始终不画界行
+    pub line_color: Option<Color>,
 }
 
 impl RulingSpec {
@@ -76,7 +80,52 @@ impl RulingSpec {
             inner_width: 0.035 * font_size,
             gap: 0.16 * font_size,
             line_width: 0.03 * font_size,
+            frame_color: None,
+            line_color: None,
         }
+    }
+
+    /// 刻本朱印本式：四周单边**深绛粗框** + **发丝淡灰界行**，框与界行色差、线宽层级分明
+    /// （对齐《通鑑紀事本末》：框约 0.08em，界行约 0.012em）。
+    pub fn zhusi_fine(font_size: f32) -> Self {
+        Self {
+            kind: RulingKind::Zhusi,
+            frame: FrameStyle::Single,
+            outer_width: 0.08 * font_size,
+            inner_width: 0.03 * font_size,
+            gap: 0.12 * font_size,
+            line_width: 0.012 * font_size,
+            frame_color: Some(Color::Crimson),
+            line_color: Some(Color::Hairline),
+        }
+    }
+
+    /// 单独指定版框（含版心边线、鱼尾）颜色。
+    pub fn with_frame_color(mut self, color: Color) -> Self {
+        self.frame_color = Some(color);
+        self
+    }
+
+    /// 单独指定界行颜色。
+    pub fn with_line_color(mut self, color: Color) -> Self {
+        self.line_color = Some(color);
+        self
+    }
+
+    /// 单独指定界行线宽。
+    pub fn with_line_width(mut self, width: f32) -> Self {
+        self.line_width = width;
+        self
+    }
+
+    /// 实际的版框色：显式指定优先，否则跟 `kind`。
+    pub fn resolved_frame_color(&self) -> Color {
+        self.frame_color.unwrap_or(self.kind.frame_color())
+    }
+
+    /// 实际的界行色；`None` 不画界行（`kind` 为 `None`）。
+    pub fn resolved_line_color(&self) -> Option<Color> {
+        self.kind.line_color().map(|c| self.line_color.unwrap_or(c))
     }
 
     pub fn with_kind(mut self, kind: RulingKind) -> Self {
@@ -269,7 +318,10 @@ impl BookSpec {
         let (column, row) = (local / rows, local % rows);
         Some(Point {
             x: self.half_right(half) + column as f32 * self.grid.pitch() + self.grid.column_inset(),
-            y: self.ruling.insets().1 + self.padding + row as f32 * self.grid.font_size,
+            y: self.ruling.insets().1
+                + self.padding
+                + row as f32 * self.grid.row_step()
+                + self.grid.row_inset(),
         })
     }
 
@@ -327,7 +379,7 @@ impl BookSpec {
 
     fn frame(&self, list: &mut DisplayList) {
         let r = &self.ruling;
-        let color = r.kind.frame_color();
+        let color = r.resolved_frame_color();
         let (w, h) = self.page_size();
         let (_, inset_v) = r.insets();
         let o = r.outer_width / 2.0;
@@ -351,7 +403,7 @@ impl BookSpec {
     /// 列间界行：每半叶 `columns - 1` 条；筒子页无版心时两半叶之间再加一条。
     fn column_lines(&self, list: &mut DisplayList) {
         let r = &self.ruling;
-        let Some(color) = r.kind.line_color() else {
+        let Some(color) = r.resolved_line_color() else {
             return;
         };
         let (_, h) = self.page_size();
@@ -375,7 +427,7 @@ impl BookSpec {
             return;
         };
         let r = &self.ruling;
-        let color = r.kind.frame_color();
+        let color = r.resolved_frame_color();
         let (_, h) = self.page_size();
         let (_, inset_v) = r.insets();
         let content_h = h - 2.0 * inset_v;
@@ -545,6 +597,8 @@ mod tests {
             inner_width: 1.0,
             gap: 3.0,
             line_width: 0.5,
+            frame_color: None,
+            line_color: None,
         }
     }
 
@@ -654,6 +708,82 @@ mod tests {
         let page = bare.skeleton(1);
         assert_eq!(page.strokes().count(), 8, "只剩双边框");
         assert!(page.strokes().all(|s| s.color == Color::Ink));
+    }
+
+    #[test]
+    fn frame_and_column_lines_take_independent_colors_and_widths() {
+        let spec = half_leaf().with_ruling(
+            ruling()
+                .with_frame(FrameStyle::Single)
+                .with_frame_color(Color::Crimson)
+                .with_line_color(Color::Hairline)
+                .with_line_width(0.1),
+        );
+        let page = spec.skeleton(1);
+        let strokes: Vec<_> = page.strokes().collect();
+        // 单边框 4 条 + 3 列 2 条界行
+        assert_eq!(strokes.len(), 6);
+        assert!(
+            strokes[..4]
+                .iter()
+                .all(|s| s.color == Color::Crimson && s.width == 2.0)
+        );
+        assert!(
+            strokes[4..]
+                .iter()
+                .all(|s| s.color == Color::Hairline && s.width == 0.1)
+        );
+        // 无界行时显式界行色也不会把界行画出来
+        let bare = half_leaf().with_ruling(
+            ruling()
+                .with_kind(RulingKind::None)
+                .with_line_color(Color::Hairline),
+        );
+        assert_eq!(bare.skeleton(1).strokes().count(), 8);
+        // 不指定时仍跟 kind 走
+        assert_eq!(ruling().resolved_frame_color(), Color::Ink);
+        assert_eq!(
+            ruling().with_kind(RulingKind::Zhusi).resolved_line_color(),
+            Some(Color::Vermilion)
+        );
+    }
+
+    #[test]
+    fn zhusi_fine_is_a_heavy_crimson_single_frame_over_hairline_columns() {
+        let r = RulingSpec::zhusi_fine(10.0);
+        assert_eq!(r.frame, FrameStyle::Single);
+        assert_eq!(r.resolved_frame_color(), Color::Crimson);
+        assert_eq!(r.resolved_line_color(), Some(Color::Hairline));
+        assert!(r.outer_width > 5.0 * r.line_width, "框与界行线宽层级要分明");
+        let spread = BookSpec::new(PageSpec::new(3, 4, 10.0).with_column_pitch(15.0))
+            .with_ruling(r)
+            .spread(BanxinSpec::new(16.0, "敘"));
+        let page = spread.skeleton(1);
+        assert!(page.polygons().all(|p| p.fill == Some(Color::Crimson)));
+        let lines: Vec<_> = page
+            .strokes()
+            .filter(|s| s.color == Color::Hairline)
+            .collect();
+        assert_eq!(lines.len(), 4, "两个半叶各 2 条界行");
+    }
+
+    #[test]
+    fn row_pitch_grows_the_page_and_steps_cells_down() {
+        let spec = BookSpec::new(
+            PageSpec::new(3, 4, 10.0)
+                .with_column_pitch(12.0)
+                .with_row_pitch(11.0),
+        )
+        .with_ruling(ruling())
+        .with_padding(2.0);
+        // 版框厚 6、留白 2：内高 4 × 11 + 4 = 48，页高 60
+        assert!(close(spec.page_size().1, 60.0));
+        let a = spec.cell_origin(0).unwrap();
+        let b = spec.cell_origin(1).unwrap();
+        assert!(close(a.y, 8.5) && close(b.y - a.y, 11.0));
+        let pages = spec.layout("天地玄黃", PunctMode::None);
+        let ys: Vec<f32> = pages[0].glyphs().map(|g| g.origin.y).collect();
+        assert!(ys.windows(2).all(|w| close(w[1] - w[0], 11.0)));
     }
 
     #[test]

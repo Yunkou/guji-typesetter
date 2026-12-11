@@ -14,6 +14,18 @@ pub enum PunctMode {
     None,
 }
 
+/// 句读圈点的画法（只在 [`PunctMode::Judou`] 下起作用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JudouStyle {
+    /// 句圈读点：句为空心圈、读为实心点，挂在锚字右下四分之一处（阶段 0 起的默认）
+    #[default]
+    Classic,
+    /// 刻本细朱圈：句与读一律画成极细描边的朱色空心小圈（半径 0.12em），
+    /// 圆心落在锚字右缘略外、底边上——即右下角的字间留白里；不越过右界行。
+    /// 配合 `PageSpec::row_pitch` > 1em 时，小圈正好落在上下两字的字缝中
+    HollowRing,
+}
+
 /// 一个字符在句读里的角色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {

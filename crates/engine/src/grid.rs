@@ -20,6 +20,9 @@ pub struct PageSpec {
     pub font_size: f32,
     /// 列距：相邻两列中线的距离（含界行与列间留白）。不小于字号；字在列内居中。
     pub column_pitch: f32,
+    /// 行距：同列相邻两字的竖向步进（含字间留白）。不小于字号，默认等于字号（字格上下紧挨）；
+    /// 大于字号时字在步进内上下居中，字间留出 `row_pitch - font_size` 的呼吸
+    pub row_pitch: f32,
 }
 
 impl PageSpec {
@@ -30,7 +33,29 @@ impl PageSpec {
             chars_per_column,
             font_size,
             column_pitch: font_size,
+            row_pitch: font_size,
         }
+    }
+
+    /// 设定行距（引擎单位）。小于字号时按字号算。
+    pub fn with_row_pitch(mut self, pitch: f32) -> Self {
+        self.row_pitch = pitch.max(self.font_size);
+        self
+    }
+
+    /// 以字号倍数设定行距，对应侧车的 `row_pitch_em`（默认 1.0）。
+    pub fn with_row_pitch_em(self, em: f32) -> Self {
+        self.with_row_pitch(em * self.font_size)
+    }
+
+    /// 实际行距（防御直接改字段写进比字号小的值）。
+    pub fn row_step(&self) -> f32 {
+        self.row_pitch.max(self.font_size)
+    }
+
+    /// 字在步进内上下居中时，字格离步进上缘的距离。
+    pub(crate) fn row_inset(&self) -> f32 {
+        (self.row_step() - self.font_size) / 2.0
     }
 
     /// 设定列距（引擎单位）。小于字号时按字号算，免得字格重叠。
@@ -53,7 +78,7 @@ impl PageSpec {
     pub fn block_size(&self) -> (f32, f32) {
         (
             self.columns as f32 * self.pitch(),
-            self.chars_per_column as f32 * self.font_size,
+            self.chars_per_column as f32 * self.row_step(),
         )
     }
 
@@ -182,7 +207,7 @@ impl VerticalGrid {
         let (column, row) = (index / rows, index % rows);
         Some(Point {
             x: column as f32 * self.spec.pitch() + self.spec.column_inset(),
-            y: row as f32 * self.spec.font_size,
+            y: row as f32 * self.spec.row_step() + self.spec.row_inset(),
         })
     }
 
@@ -190,7 +215,7 @@ impl VerticalGrid {
     pub fn cell_at(&self, point: Point) -> Option<usize> {
         let (column, row) = (
             (point.x / self.spec.pitch()).floor(),
-            (point.y / self.spec.font_size).floor(),
+            (point.y / self.spec.row_step()).floor(),
         );
         if column < 0.0
             || row < 0.0
@@ -411,6 +436,25 @@ mod tests {
         let spec = PageSpec::new(2, 2, 10.0).with_column_pitch(6.0);
         assert_eq!(spec.pitch(), 10.0);
         assert_eq!(spec.block_size(), (20.0, 20.0));
+    }
+
+    #[test]
+    fn row_pitch_spreads_rows_and_centres_glyphs_in_each_step() {
+        let spec = PageSpec::new(2, 3, 10.0).with_row_pitch_em(1.1);
+        assert!((spec.row_step() - 11.0).abs() < 1e-4);
+        assert!((spec.block_size().1 - 33.0).abs() < 1e-4);
+        let g = VerticalGrid::new(spec);
+        // 第 2 行：步进 11 × 2 + 居中 0.5
+        let o = g.cell_origin(2).unwrap();
+        assert!((o.y - 22.5).abs() < 1e-4);
+        assert_eq!(g.cell_at(Point { x: 1.0, y: 21.9 }), Some(1));
+        assert_eq!(g.cell_at(Point { x: 1.0, y: 22.1 }), Some(2));
+        // 默认行距等于字号，小于字号时按字号算
+        assert_eq!(PageSpec::new(2, 3, 10.0).row_step(), 10.0);
+        assert_eq!(
+            PageSpec::new(2, 3, 10.0).with_row_pitch(4.0).row_step(),
+            10.0
+        );
     }
 
     #[test]

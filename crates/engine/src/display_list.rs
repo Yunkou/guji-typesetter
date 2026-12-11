@@ -27,6 +27,10 @@ pub enum Color {
     Vermilion,
     /// 淡墨：辅助线、底本痕迹
     Muted,
+    /// 深绛（沉朱）：刻本朱印本的版框、版心饰件。比朱批的 `Vermilion` 更沉，一眼分得出框与批
+    Crimson,
+    /// 发丝界行：极淡的灰墨，只作列与列之间的分隔，不与正文争色
+    Hairline,
 }
 
 /// 一个已定位的字形。`ch` 保留源字符，渲染器负责选字体。
@@ -82,6 +86,8 @@ pub struct Mark {
     /// 实心为读（●），空心为句（○）
     pub filled: bool,
     pub color: Color,
+    /// 空心圈的描边宽（引擎单位）。`None` 由渲染器按半径取默认比例
+    pub stroke_width: Option<f32>,
 }
 
 impl Mark {
@@ -92,6 +98,18 @@ impl Mark {
             radius,
             filled,
             color: Color::Vermilion,
+            stroke_width: None,
+        }
+    }
+
+    /// 朱色细描边空心圈（刻本式句读）：描边宽由引擎给定。
+    pub fn ring(center: Point, radius: f32, stroke_width: f32) -> Self {
+        Self {
+            center,
+            radius,
+            filled: false,
+            color: Color::Vermilion,
+            stroke_width: Some(stroke_width),
         }
     }
 }
@@ -206,6 +224,9 @@ mod tests {
         assert_eq!(Stroke::new(O, O, 1.0).color, Color::Ink);
         assert_eq!(Mark::new(O, 1.0, true).color, Color::Vermilion);
         assert_eq!(Color::default(), Color::Ink);
+        let ring = Mark::ring(O, 1.0, 0.2);
+        assert!(!ring.filled && ring.stroke_width == Some(0.2));
+        assert_eq!(Mark::new(O, 1.0, false).stroke_width, None);
     }
 
     #[test]

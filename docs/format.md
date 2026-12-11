@@ -114,12 +114,21 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 没有版心也就没有叶码。桌面端画布取三个预设里最大的一张纸，现代本较窄、在纸上左右居中。
 引擎里对应 `modern_book()`（`app/src/model.rs`、`crates/svg/examples/xinjing_svg.rs`）。
 
+**行距**（阶段 B1）：`grid.row_pitch_em`（可选，默认 1.0）是同列相邻两字的竖向步进占字号的倍数，对应
+`PageSpec::with_row_pitch_em`；大于 1 时字在步进内上下居中，字间留出 `(row_pitch_em - 1)` em 的呼吸，
+版心高 = `chars_per_column × row_pitch`。整叶文档排版在 em 空间排完后按 `k = row_pitch_em` **只平移中心**
+（字形、圈点、批注小字、校改符号都不变形），所以避头尾、挤压、夹注、侧批的规则不受影响；默认 1.0 时输出逐位不变。
+
 ### `ruling`（乌丝栏）
 
 - `frame`：版框。`style` 为 `double`（四周双边）/ `double_sides`（左右双边、上下单边）/ `single` / `none`，另有外框粗、内框粗、间距、颜色。
   引擎对应 `FrameStyle::{DoubleAll, DoubleSides, Single, None}`，外粗内细两道框都以 `Item::Stroke` 输出。
 - `column_lines`：界行。`kind: "wusi"`（乌丝栏，墨线）/ `"zhusi"`（朱丝栏，朱线；版框、版心边线、鱼尾随之用朱）/ `"none"`（不画界行，版框照画）。
   引擎对应 `RulingKind`。每半叶 `columns - 1` 条界行，半叶与版框、版心相接处由版框线与版心边线代替。
+- **框与界行解耦**（阶段 B1）：`RulingSpec::frame_color` / `line_color`（`Option<Color>`，`None` 跟 `kind` 走）
+  可分别指定颜色，`with_frame_color` / `with_line_color` / `with_line_width` 是对应 builder；`kind: none` 时始终不画界行。
+  预设 `RulingSpec::zhusi_fine(font)`：四周单边**深绛粗框**（`Color::Crimson`，0.08em）+ **发丝淡灰界行**（`Color::Hairline`，0.012em），
+  版心边线与鱼尾随框色。`guji-svg` / 桌面端色值：`Crimson #8f252c`（比朱批 `Vermilion` 沉）、`Hairline #cdc6bc`。
 
 ### `banxin`（版心）
 
@@ -196,7 +205,20 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 预览里批校本（`xinjing-leaf-*`）画全部批注；现代本（`xinjing-modern-leaf-*`）按 `presets.modern.show` 只留脚注。
 `HalfLeaf` 单页没有半叶分界：眉批、脚注的避让边界就是整页宽，不会被截断或越出页宽。
 
-显示列表里的颜色是语义色 `Color::{Ink, Vermilion, Muted}`，色值由渲染器决定。
+显示列表里的颜色是语义色 `Color::{Ink, Vermilion, Muted, Crimson, Hairline}`，色值由渲染器决定。
+
+**句读画法**（阶段 B1）：`LayoutOptions::with_judou(JudouStyle)`。`Classic`（默认）句圈读点，挂在锚字右下四分之一处；
+`HollowRing` 是刻本细朱圈：句与读一律画成朱色空心小圈（半径 0.12em、描边 0.022em，由 `Mark::stroke_width` 交给渲染器），
+圆心在锚字右缘外 0.03em、底边上，且离右界行至少 0.02em；配 `row_pitch_em ≈ 1.1` 时小圈正好落在上下两字的字缝正中。
+夹注小字的句读按小字号同比缩小。侧批 / 眉批 / 脚注里的句读仍用 `Classic`。
+
+**刻本白纸楷体**（阶段 B1）：`SvgOptions::kaishu_white(w, h)`：纸色 `#ffffff`、朱 `#b3261e`、字体链 `guji_svg::KAISHU_FONTS`
+（`Kaiti TC, STKaiti, BiauKai, Kaiti SC, FZKai-Z03, LXGW WenKai TC, …, AR PL UKai TW/CN, Songti TC, Noto Serif CJK TC, …, serif`：
+macOS 用系统楷体，Linux 上有 `fonts-arphic-ukai` 就用文鼎楷体，都没有回退宋体）；`with_paper` / `with_font_family` 可单独改。
+《通鑑紀事本末・敘》基准（`samples/tongjian-xu.txt`）的 B1 参数在 `crates/svg/examples/support/tongjian_b1.rs`：
+筒子页每半叶 9 列 × 21 字、列距 1.55em、行距 1.10em、`zhusi_fine`、`HollowRing`、白纸楷体；
+`cargo run -p guji-svg --example tongjian_b1_svg` 生成第一叶 `samples/preview/tongjian-xu-b1.svg`（测试 `tests/tongjian_b1.rs` 校验它没过期）。
+版心仍是简式（书名 + 叶码），三段版心、卷首题缩进、书名线、印章在 B2 / B3。
 
 **字格 → 源文本（SourceMap）**：`BookSpec::place_spanned(&doc, Some(&spans), &options)` 与 `place_document` 排出同样的页，
 另外填 `DocumentLayout::source_map: Vec<GlyphSpot>`（`place_document` 留空）。`GlyphSpot { page, bounds, span }`：

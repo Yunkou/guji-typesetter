@@ -23,8 +23,12 @@ pub use sidecar::{SidecarError, parse_overlays};
 /// 把字面放在字格正中。
 pub const BASELINE_RATIO: f32 = 0.88;
 
-/// 句读圈的描边宽度（占半径的比例）。
+/// 句读圈的描边宽度（占半径的比例）。引擎给了 `Mark::stroke_width`（刻本细朱圈）时用引擎的。
 const HOLLOW_STROKE_RATIO: f32 = 0.35;
+
+/// 刻本楷体字体链：macOS 本机的楷体（`Kaiti TC` / `STKaiti` / `BiauKai` / `Kaiti SC`）优先，
+/// 其次方正与开源楷体（Linux 上的 `LXGW WenKai TC`、`AR PL UKai`），最后回退到宋体 / 思源宋体。
+pub const KAISHU_FONTS: &str = "Kaiti TC, STKaiti, BiauKai, Kaiti SC, FZKai-Z03, LXGW WenKai TC, LXGW WenKai, AR PL UKai TW, AR PL UKai CN, Songti TC, Noto Serif CJK TC, Source Han Serif TC, Source Han Serif SC, serif";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Margins {
@@ -60,6 +64,10 @@ pub struct SvgOptions {
     pub vermilion: String,
     /// 淡墨
     pub muted: String,
+    /// 深绛：刻本朱印本的版框、版心饰件
+    pub crimson: String,
+    /// 发丝界行的淡灰
+    pub hairline: String,
     /// CSS `font-family` 回退链
     pub font_family: String,
     /// 印章素材：侧车相对路径 → SVG 文件全文。缺了就跳过该章。
@@ -77,11 +85,36 @@ impl SvgOptions {
             ink: "#1b1612".to_owned(),
             vermilion: "#c0392b".to_owned(),
             muted: "#8a8178".to_owned(),
+            crimson: "#8f252c".to_owned(),
+            hairline: "#cdc6bc".to_owned(),
             font_family:
                 "Source Han Serif SC, Noto Serif CJK SC, Songti SC, STSong, SimSun, Songti TC, serif"
                     .to_owned(),
             stamp_assets: BTreeMap::new(),
         }
+    }
+
+    /// 刻本楷体白纸预设（《通鑑紀事本末》基准）：纯白底、[`KAISHU_FONTS`] 楷体链、
+    /// 朱砂 `#b3261e` 细圈，其余色值同 [`SvgOptions::new`]。
+    pub fn kaishu_white(block_width: f32, block_height: f32) -> Self {
+        Self {
+            paper: Some("#ffffff".to_owned()),
+            vermilion: "#b3261e".to_owned(),
+            font_family: KAISHU_FONTS.to_owned(),
+            ..Self::new(block_width, block_height)
+        }
+    }
+
+    /// 换纸色（`None` 透明）。
+    pub fn with_paper(mut self, paper: Option<&str>) -> Self {
+        self.paper = paper.map(str::to_owned);
+        self
+    }
+
+    /// 换 CSS `font-family` 回退链。
+    pub fn with_font_family(mut self, family: &str) -> Self {
+        self.font_family = family.to_owned();
+        self
     }
 
     /// 版面尺寸取显示列表自己声明的 `size`（未声明则为 0×0）。
@@ -96,6 +129,8 @@ impl SvgOptions {
             Color::Ink => &self.ink,
             Color::Vermilion => &self.vermilion,
             Color::Muted => &self.muted,
+            Color::Crimson => &self.crimson,
+            Color::Hairline => &self.hairline,
         }
     }
 
@@ -239,7 +274,9 @@ impl Frame<'_> {
             let _ = writeln!(
                 out,
                 r#"    <circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="{color}" stroke-width="{}"/>"#,
-                num(mark.radius * HOLLOW_STROKE_RATIO)
+                num(mark
+                    .stroke_width
+                    .unwrap_or(mark.radius * HOLLOW_STROKE_RATIO))
             );
         }
     }
@@ -740,5 +777,48 @@ mod tests {
             svg.matches("<text ").count(),
             svg.matches("</text>").count()
         );
+    }
+
+    #[test]
+    fn ring_mark_uses_the_engine_stroke_width_and_new_colors_map() {
+        let o = opts(20.0, 20.0);
+        let svg = render(
+            &list(vec![
+                Item::Mark(Mark::ring(Point { x: 2.0, y: 2.0 }, 1.2, 0.22)),
+                Item::Stroke(Stroke {
+                    color: Color::Crimson,
+                    ..Stroke::new(Point { x: 0.0, y: 0.0 }, Point { x: 0.0, y: 9.0 }, 2.4)
+                }),
+                Item::Stroke(Stroke {
+                    color: Color::Hairline,
+                    ..Stroke::new(Point { x: 4.0, y: 0.0 }, Point { x: 4.0, y: 9.0 }, 0.36)
+                }),
+            ]),
+            &o,
+        );
+        assert!(
+            svg.contains(r##"r="1.2" fill="none" stroke="#c0392b" stroke-width="0.22""##),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(r##"stroke="#8f252c" stroke-width="2.4""##),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(r##"stroke="#cdc6bc" stroke-width="0.36""##),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn kaishu_white_preset_is_white_paper_with_a_kai_font_chain() {
+        let o = SvgOptions::kaishu_white(10.0, 10.0);
+        assert_eq!(o.paper.as_deref(), Some("#ffffff"));
+        assert!(o.font_family.starts_with("Kaiti TC"));
+        assert!(o.font_family.contains("AR PL UKai") && o.font_family.ends_with("serif"));
+        let svg = render(&list(vec![]), &o);
+        assert!(svg.contains(r##"fill="#ffffff""##));
+        assert_eq!(o.clone().with_paper(None).paper, None);
+        assert_eq!(o.with_font_family("serif").font_family, "serif");
     }
 }

@@ -32,6 +32,8 @@ const SCALE: f32 = 0.75;
 /// 朱、淡墨、纸色。朱与淡墨不占字格，固定色不随主题走；纸色取侧车 `page.paper.color`。
 const VERMILION: u32 = 0xc0392b;
 const MUTED: u32 = 0x8a8178;
+const CRIMSON: u32 = 0x8f252c;
+const HAIRLINE: u32 = 0xcdc6bc;
 const INK: u32 = 0x1b1612;
 const PAPER: u32 = 0xf3e9d2;
 /// 双向定位的高亮底框：淡琥珀，半透明，压在字下面。
@@ -316,6 +318,8 @@ fn fill_with(painter: Painter, ink: Color) -> Painter {
         Color::Ink => INK,
         Color::Vermilion => VERMILION,
         Color::Muted => MUTED,
+        Color::Crimson => CRIMSON,
+        Color::Hairline => HAIRLINE,
     }))
 }
 
@@ -324,6 +328,8 @@ fn stroke_with(painter: Painter, ink: Color) -> Painter {
         Color::Ink => INK,
         Color::Vermilion => VERMILION,
         Color::Muted => MUTED,
+        Color::Crimson => CRIMSON,
+        Color::Hairline => HAIRLINE,
     }))
 }
 
@@ -419,7 +425,11 @@ fn paint_page(
                 if mark.filled {
                     fill_with(ring, mark.color).fill()
                 } else {
-                    stroke_with(ring.line_width(mark.radius * 0.5), mark.color).stroke()
+                    stroke_with(
+                        ring.line_width(mark.stroke_width.unwrap_or(mark.radius * 0.5)),
+                        mark.color,
+                    )
+                    .stroke()
                 }
             }
             Item::Polygon(polygon) => {

@@ -28,7 +28,7 @@
 use crate::book::BookSpec;
 use crate::grid::judou_mark;
 use crate::notes::{self, INNER_GAP, MarginNote, NoteChar, NoteOptions, NoteTrace, SideNote};
-use crate::punct::{self, Class, PunctMode, PunctShape, classify, punct_shape};
+use crate::punct::{self, Class, JudouStyle, PunctMode, PunctShape, classify, punct_shape};
 use crate::source::{Block, Document, DocumentSpans, Inline, InlineSpans, NoteKind, Span};
 use crate::{Color, DisplayList, Glyph, Item, Mark, Point, Polygon, Rect, Stroke};
 
@@ -41,6 +41,24 @@ pub const JIAZHU_STEP: f32 = 0.5;
 pub const SIDE_SIZE: f32 = 0.45;
 /// 挤压后标点占的高度（em）
 const HALF: f32 = 0.5;
+/// 刻本细朱圈（[`JudouStyle::HollowRing`]）：半径、描边宽、圆心伸出锚字右缘的距离、离右界行的最小净空（均为锚字字号的倍数）
+pub const RING_RADIUS: f32 = 0.12;
+pub const RING_STROKE: f32 = 0.022;
+const RING_OUT: f32 = 0.03;
+const RING_CLEAR: f32 = 0.02;
+
+/// 按句读风格给锚字（em 空间，原点 `origin`、字号 `size`）配一个圈点。
+/// `gap` 是右界行中线相对正文字格右缘的位置（em，负数在右），细朱圈不越过它。
+fn judou_for(style: JudouStyle, origin: Point, size: f32, filled: bool, gap: f32) -> Mark {
+    match style {
+        JudouStyle::Classic => judou_mark(origin, size, filled),
+        JudouStyle::HollowRing => {
+            let radius = RING_RADIUS * size;
+            let x = (origin.x - RING_OUT * size).max(gap + radius + RING_CLEAR * size);
+            Mark::ring(pt(x, origin.y + size), radius, RING_STROKE * size)
+        }
+    }
+}
 
 /// 校改的呈现方式，对应侧车预设的 `revision: "revised" | "marked"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,6 +81,8 @@ pub struct LayoutOptions {
     pub colophon_indent: u32,
     /// 侧批 / 眉批 / 脚注画不画、怎么画。默认都不画
     pub notes: NoteOptions,
+    /// 句读圈点画法。默认 [`JudouStyle::Classic`]
+    pub judou: JudouStyle,
 }
 
 impl Default for LayoutOptions {
@@ -73,6 +93,7 @@ impl Default for LayoutOptions {
             paragraph_breaks: true,
             colophon_indent: 4,
             notes: NoteOptions::hidden(),
+            judou: JudouStyle::Classic,
         }
     }
 }
@@ -99,6 +120,12 @@ impl LayoutOptions {
     /// 设置批注的开关与样式。
     pub fn with_notes(mut self, notes: NoteOptions) -> Self {
         self.notes = notes;
+        self
+    }
+
+    /// 设置句读圈点画法（刻本细朱圈用 [`JudouStyle::HollowRing`]）。
+    pub fn with_judou(mut self, judou: JudouStyle) -> Self {
+        self.judou = judou;
         self
     }
 
@@ -494,6 +521,9 @@ struct AnchorGlyph {
 /// 按列填充。产出 `(列号, 列内 em 坐标的 Item)`。
 struct Placer {
     cap: f32,
+    judou: JudouStyle,
+    /// 右界行中线相对字格右缘（em，负数在右），细朱圈据此避让
+    gap: f32,
     col: usize,
     y: f32,
     indent: f32,
@@ -516,6 +546,8 @@ impl Placer {
     fn new(cap: f32) -> Self {
         Self {
             cap,
+            judou: JudouStyle::Classic,
+            gap: 0.0,
             col: 0,
             y: 0.0,
             indent: 0.0,
@@ -670,7 +702,7 @@ impl Placer {
         let Some(a) = self.last_glyph else {
             return;
         };
-        let item = Item::Mark(judou_mark(a.origin, a.size, filled));
+        let item = Item::Mark(judou_for(self.judou, a.origin, a.size, filled, self.gap));
         match self.last_mark {
             Some((index, key, old)) if key == a.key => {
                 // 句压过读；其余重复一律丢掉，免得两个标记叠在同一点
@@ -719,7 +751,7 @@ impl Placer {
                 if let Some(filled) = small.mark {
                     self.out.push((
                         self.col,
-                        Item::Mark(judou_mark(origin, JIAZHU_SIZE, filled)),
+                        Item::Mark(judou_for(self.judou, origin, JIAZHU_SIZE, filled, self.gap)),
                     ));
                 }
             }
@@ -768,6 +800,51 @@ fn pt(x: f32, y: f32) -> Point {
     Point { x, y }
 }
 
+/// 行距（`row_pitch`）拉开：em 空间里的 y 按 `k = row_pitch / font_size` 放大**中心**，
+/// 字形、圈点、线段、多边形自身不变形。正文字（格高 1）落到 `k·行号 + (k-1)/2`，即步进内上下居中；
+/// 格线 `y = 行号` 落到上下两字字缝的正中。`k = 1` 时调用方不调用，输出逐位不变。
+fn stretch(item: &Item, k: f32) -> Item {
+    let shift = |center: f32| (k - 1.0) * center;
+    match item {
+        Item::Glyph(g) => Item::Glyph(Glyph {
+            origin: pt(g.origin.x, g.origin.y + shift(g.origin.y + g.size / 2.0)),
+            ..g.clone()
+        }),
+        Item::Mark(m) => Item::Mark(Mark {
+            center: pt(m.center.x, k * m.center.y),
+            ..*m
+        }),
+        Item::Stroke(st) => {
+            let dy = shift((st.from.y + st.to.y) / 2.0);
+            Item::Stroke(Stroke {
+                from: pt(st.from.x, st.from.y + dy),
+                to: pt(st.to.x, st.to.y + dy),
+                ..st.clone()
+            })
+        }
+        Item::Polygon(pg) => {
+            let n = pg.points.len().max(1) as f32;
+            let dy = shift(pg.points.iter().map(|q| q.y).sum::<f32>() / n);
+            Item::Polygon(Polygon {
+                points: pg.points.iter().map(|q| pt(q.x, q.y + dy)).collect(),
+                ..pg.clone()
+            })
+        }
+        Item::Stamp(st) => Item::Stamp(crate::Stamp {
+            center: pt(st.center.x, k * st.center.y),
+            ..st.clone()
+        }),
+    }
+}
+
+/// 与 [`stretch`] 同一规则拉开一个 em 字格（按中心平移，大小不变）。
+fn stretch_rect(r: Rect, k: f32) -> Rect {
+    Rect {
+        y: r.y + (k - 1.0) * (r.y + r.height / 2.0),
+        ..r
+    }
+}
+
 /// 缩放 `s` 再平移 `(dx, dy)`。字号、线宽、半径一起缩放。
 fn transform(item: &Item, s: f32, dx: f32, dy: f32) -> Item {
     let p = |q: Point| pt(dx + q.x * s, dy + q.y * s);
@@ -786,6 +863,7 @@ fn transform(item: &Item, s: f32, dx: f32, dy: f32) -> Item {
         Item::Mark(m) => Item::Mark(Mark {
             center: p(m.center),
             radius: m.radius * s,
+            stroke_width: m.stroke_width.map(|w| w * s),
             ..*m
         }),
         Item::Polygon(pg) => Item::Polygon(Polygon {
@@ -841,6 +919,11 @@ impl BookSpec {
             next_id: 0,
         };
         let mut placer = Placer::new(cap);
+        placer.judou = options.judou;
+        placer.gap = tk.gap;
+        // 行距倍数：1 时不拉开（逐位保持旧输出）
+        let k = self.grid.row_step() / font;
+        let stretched = (k - 1.0).abs() > f32::EPSILON;
         let mut prev: Option<Kind> = None;
         for (index, block) in doc.blocks.iter().enumerate() {
             let bs = spans.and_then(|s| s.blocks.get(index));
@@ -955,6 +1038,7 @@ impl BookSpec {
         };
         for (col, item) in &placer.out {
             let (page, ox, oy) = origin(*col);
+            let item = if stretched { &stretch(item, k) } else { item };
             pages[page].items.push(transform(item, font, ox, oy));
         }
         let mut source_map: Vec<GlyphSpot> = placer
@@ -962,6 +1046,7 @@ impl BookSpec {
             .iter()
             .map(|&(col, r, span)| {
                 let (page, ox, oy) = origin(col);
+                let r = if stretched { stretch_rect(r, k) } else { r };
                 GlyphSpot {
                     page,
                     bounds: Rect {
@@ -974,8 +1059,14 @@ impl BookSpec {
                 }
             })
             .collect();
+        // 锚点与批注锚字都是「字格上缘」：按正文字格同一规则拉开
         let at = |col: usize, y: f32| {
             let (page, ox, oy) = origin(col);
+            let y = if stretched {
+                y + (k - 1.0) * (y + 0.5)
+            } else {
+                y
+            };
             (page, pt(ox, oy + y * font))
         };
         let anchors = placer
@@ -1130,6 +1221,8 @@ mod tests {
                 inner_width: 1.0,
                 gap: 3.0,
                 line_width: 0.5,
+                frame_color: None,
+                line_color: None,
             })
             .with_padding(2.0)
     }
@@ -1794,5 +1887,91 @@ mod tests {
         assert!(plain.source_map.is_empty());
         assert_eq!(plain.pages, mapped.pages);
         assert_eq!(plain.notes, mapped.notes);
+    }
+
+    fn hollow() -> LayoutOptions {
+        LayoutOptions::new(PunctMode::Judou).with_judou(JudouStyle::HollowRing)
+    }
+
+    #[test]
+    fn hollow_rings_replace_every_dot_and_stay_inside_the_right_ruling() {
+        let src =
+            "天地，玄黃。宇宙洪荒，日月盈昃、辰宿列張。寒來暑往{{秋收冬藏。}}閏餘成歲；律呂調陽。";
+        let pages = lay(4, src, hollow());
+        let mut count = 0;
+        for page in &pages {
+            let (w, h) = page.size.unwrap();
+            let lines: Vec<f32> = page
+                .strokes()
+                .filter(|s| close(s.from.x, s.to.x))
+                .map(|s| s.from.x)
+                .collect();
+            for m in page.marks() {
+                count += 1;
+                assert!(!m.filled, "细朱圈一律空心");
+                assert_eq!(m.color, Color::Vermilion);
+                let stroke = m.stroke_width.expect("细朱圈自带描边宽");
+                assert!(stroke < 0.25 * m.radius, "描边要细");
+                assert!(m.radius <= 0.13 * 10.0 + EPS);
+                // 不越过右侧最近的界行 / 版框线
+                let right = lines
+                    .iter()
+                    .copied()
+                    .filter(|&x| x <= m.center.x)
+                    .fold(f32::MIN, f32::max);
+                assert!(m.center.x - m.radius > right, "{m:?} 压到右界行 {right}");
+                assert!(m.center.x + m.radius < w && m.center.y + m.radius < h);
+                assert!(m.center.x - m.radius > 0.0 && m.center.y - m.radius > 0.0);
+            }
+        }
+        assert!(count >= 8, "{count}");
+        // 经典画法不受影响：读仍是实心点
+        assert!(
+            lay(4, src, LayoutOptions::new(PunctMode::Judou))
+                .iter()
+                .flat_map(|p| p.marks())
+                .any(|m| m.filled && m.stroke_width.is_none())
+        );
+    }
+
+    #[test]
+    fn row_pitch_spreads_document_glyphs_and_rings_sit_in_the_gap() {
+        let spec = BookSpec::new(
+            PageSpec::new(3, 4, 10.0)
+                .with_column_pitch(12.0)
+                .with_row_pitch_em(1.1),
+        )
+        .with_ruling(book(4).ruling)
+        .with_padding(2.0);
+        // 版框厚 6、留白 2：页高 4 × 11 + 4 + 12 = 60
+        assert!(close(spec.page_size().1, 60.0));
+        let doc = parse("天地，玄黃。").unwrap();
+        let pages = spec.layout_document(&doc, &hollow());
+        let glyphs: Vec<&Glyph> = pages[0].glyphs().filter(|g| g.size == 10.0).collect();
+        assert_eq!(glyphs.len(), 4);
+        // 首字在步进内居中：8 + 0.5；之后每字步进 11
+        assert!(close(glyphs[0].origin.y, 8.5));
+        assert!(
+            glyphs
+                .windows(2)
+                .all(|w| close(w[1].origin.y - w[0].origin.y, 11.0))
+        );
+        let marks: Vec<_> = pages[0].marks().collect();
+        assert_eq!(marks.len(), 2);
+        // 「地」后的圈落在「地」「玄」两字的字缝正中
+        let (di, xuan) = (glyphs[1], glyphs[2]);
+        let mid = (di.origin.y + di.size + xuan.origin.y) / 2.0;
+        assert!(close(marks[0].center.y, mid), "{:?} vs {mid}", marks[0]);
+        // 默认行距（1em）逐位不变
+        let plain = book(4).layout_document(&doc, &hollow());
+        let again = BookSpec::new(
+            PageSpec::new(3, 4, 10.0)
+                .with_column_pitch(12.0)
+                .with_row_pitch_em(1.0),
+        )
+        .with_ruling(book(4).ruling)
+        .with_padding(2.0)
+        .layout_document(&doc, &hollow());
+        assert_eq!(plain, again);
     }
 }
