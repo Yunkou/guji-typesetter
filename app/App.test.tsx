@@ -420,6 +420,20 @@ test("double pressing the split handle restores the default width", async () => 
   await app.waitUntil(() => paperPercent(app) === before);
 });
 
+test("shows the edit toolbar with mark tools", async () => {
+  const app = await launch();
+  for (const label of ["撤销", "重做", "查找", "篇题", "夹注", "校改", "侧批", "专名", "书名"]) {
+    expect(app.texts()).toContain(label);
+  }
+  // 空选区点「夹注」插入 {{小字}}；底栏字符数应增加
+  const before = app.texts().find((t) => t.includes("字符")) ?? "";
+  await app.press("夹注");
+  await app.waitUntil(() => {
+    const after = app.texts().find((t) => t.includes("字符")) ?? "";
+    return after !== before && after.includes("字符");
+  });
+});
+
 test("switches between source and rich editor modes", async () => {
   const app = await launch();
   expect(app.texts()).toContain("源码");

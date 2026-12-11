@@ -1,6 +1,7 @@
 //! 誊录（Tenglu）· 应用外壳：左文右纸。
 //!
-//! - **左侧**：源文本编辑器（NSH `Editor`：现代文本 + 轻量标记），支持源码语法高亮与「富文本 / 源码」两种呈现，每次改动立即交给引擎重排。
+//! - **左侧**：源文本编辑器（NSH `Editor`：现代文本 + 轻量标记），支持源码语法高亮与「富文本 / 源码」两种呈现，每次改动立即交给引擎重排；
+//!   编辑工具栏可撤销 / 重做 / 查找，并把选区或当前行写成誊录标记（篇题、夹注、校改、批注等）。
 //! - **双向定位**：点纸面上的字，编辑器光标跳到它在源文本里的位置并滚到那一行；
 //!   编辑器光标一动，纸面翻到对应的叶、用淡琥珀底框标出那个字（规则在 [`model::Workspace::click`] /
 //!   [`model::Workspace::set_caret`]）。
@@ -27,6 +28,8 @@
 //! 交互规则都在 [`model::Workspace`]（`cargo test` 钉住），这里只负责把它画到 NSH Canvas、
 //! 把事件翻译成它的方法。排版规则全在 `guji-engine` 里。
 
+mod edit_marks;
+mod icons;
 pub mod model;
 mod rich_view;
 mod tenglu_syntax;
@@ -34,10 +37,12 @@ mod tenglu_syntax;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use edit_marks::MarkOp;
 use guji_engine::{Color, DisplayList, Item, StampBlend};
 use model::{EscapeStep, Preset, ROTATE_STEP_DEG, SCALE_STEP, STAMP_BOX, Sample, Workspace};
 use nsh_base::{
-    Editor, EditorApi, EditorDecoration, EditorPosition, EditorSelection, editor, theme,
+    Editor, EditorApi, EditorCommand, EditorDecoration, EditorPosition, EditorSearch,
+    EditorSelection, editor, theme,
 };
 use nsh_core::canvas::{CanvasTextBaseline, Composite};
 use nsh_core::element::FontAsset;
@@ -156,7 +161,6 @@ const RADIUS_PANEL: f32 = 6.0;
 const RADIUS_TRACK: f32 = 7.0;
 /// 字号层级：品牌 18，翻叶箭头 16，界面 12，元信息 / 状态 11。
 const TEXT_BRAND: f32 = 18.0;
-const TEXT_ARROW: f32 = 16.0;
 const TEXT_UI: f32 = 12.0;
 const TEXT_META: f32 = 11.0;
 
@@ -170,7 +174,19 @@ fn native(registry: &mut Registry) {
 
 /// 一个带细边的小按钮，只用在上下文条里（印匣选印、印章微调）；`on` 时朱色描边。
 fn chip(label: String, on: bool) -> View {
-    view()
+    chip_icon(label, None, on)
+}
+
+fn chip_icon(label: String, icon: Option<(ImageAsset, AdaptiveColor)>, on: bool) -> View {
+    let border = if on {
+        AdaptiveColor::from(Hsla::from(rgb(VERMILION)))
+    } else {
+        theme().border
+    };
+    let mut row = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
         .px_3()
         .py_1()
         .rounded(px(RADIUS_CHIP))
@@ -178,34 +194,56 @@ fn chip(label: String, on: bool) -> View {
         .cursor_pointer()
         .hover(|s| s.bg(TRACK))
         .active(|s| s.bg(SOFT_HOVER))
-        .border_color(if on {
-            AdaptiveColor::from(Hsla::from(rgb(VERMILION)))
-        } else {
-            theme().border
-        })
-        .child(text(label).text_size(px(TEXT_UI)).font_family(SERIF.family))
+        .border_color(border);
+    if let Some((asset, tint)) = icon {
+        row = row.child(icons::ui_icon(asset, 12.0, tint));
+    }
+    row.child(text(label).text_size(px(TEXT_UI)).font_family(SERIF.family))
 }
 
 /// 无框的轻量按钮：悬在条上的次要操作（完成 / 取消选中 / 收起源码）。
+#[allow(dead_code)]
 fn ghost(label: &str) -> View {
-    view()
+    ghost_icon(label, None)
+}
+
+fn ghost_icon(label: &str, icon: Option<(ImageAsset, AdaptiveColor)>) -> View {
+    let mut row = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
         .px_2()
         .py_1()
         .rounded(px(RADIUS_CHIP))
         .cursor_pointer()
         .hover(|s| s.bg(TRACK))
-        .active(|s| s.bg(SOFT_HOVER))
-        .child(
-            text(label.to_owned())
-                .text_size(px(TEXT_UI))
-                .font_family(SERIF.family)
-                .text_color(move || theme().muted_foreground),
-        )
+        .active(|s| s.bg(SOFT_HOVER));
+    if let Some((asset, tint)) = icon {
+        row = row.child(icons::ui_icon(asset, 12.0, tint));
+    }
+    row.child(
+        text(label.to_owned())
+            .text_size(px(TEXT_UI))
+            .font_family(SERIF.family)
+            .text_color(move || theme().muted_foreground),
+    )
 }
 
 /// 分段控件的一格：选中是柔和实心底 + 正色字，其余只是淡字。
+#[allow(dead_code)]
 fn segment_item(label: &str, on: impl Fn() -> bool + Copy + 'static) -> View {
-    view()
+    segment_item_icon(label, None, on)
+}
+
+fn segment_item_icon(
+    label: &str,
+    icon: Option<ImageAsset>,
+    on: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    let mut row = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
         .px_3()
         .py_1()
         .rounded(px(RADIUS_ITEM))
@@ -217,19 +255,26 @@ fn segment_item(label: &str, on: impl Fn() -> bool + Copy + 'static) -> View {
             } else {
                 AdaptiveColor::TRANSPARENT
             }
-        })
-        .child(
-            text(label.to_owned())
-                .text_size(px(TEXT_UI))
-                .font_family(SERIF.family)
-                .text_color(move || {
-                    if on() {
-                        theme().foreground
-                    } else {
-                        theme().muted_foreground
-                    }
-                }),
-        )
+        });
+    if let Some(asset) = icon {
+        row = row.child(icons::ui_icon(
+            asset,
+            12.0,
+            AdaptiveColor::rgb(INK, 0xe8e2d8),
+        ));
+    }
+    row.child(
+        text(label.to_owned())
+            .text_size(px(TEXT_UI))
+            .font_family(SERIF.family)
+            .text_color(move || {
+                if on() {
+                    theme().foreground
+                } else {
+                    theme().muted_foreground
+                }
+            }),
+    )
 }
 
 /// 分段控件的底槽：一块微暖的圆角槽托住几格。
@@ -244,9 +289,9 @@ fn segment_track() -> View {
 }
 
 /// 翻叶箭头：纸叶下方居中；到头了淡出（仍可按，什么也不发生）。
-fn pager_arrow(glyph: &str, name: &str, faded: impl Fn() -> bool + 'static) -> View {
+fn pager_arrow(name: &str, icon: ImageAsset, faded: impl Fn() -> bool + 'static) -> View {
     view()
-        .px_3()
+        .px_2()
         .py_1()
         .rounded(px(RADIUS_CHIP))
         .cursor_pointer()
@@ -254,7 +299,46 @@ fn pager_arrow(glyph: &str, name: &str, faded: impl Fn() -> bool + 'static) -> V
         .active(|s| s.bg(SOFT_HOVER))
         .label(name.to_owned())
         .opacity(move || if faded() { 0.3_f32 } else { 1.0 })
-        .child(text(glyph.to_owned()).text_size(px(TEXT_ARROW)))
+        .child(icons::ui_icon(
+            icon,
+            14.0,
+            AdaptiveColor::rgb(INK, 0xe8e2d8),
+        ))
+}
+
+/// 工具栏上的一枚：图标 + 短中文，悬停有说明。
+fn tool_btn(label: &str, tip: &str, icon: ImageAsset) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .rounded(px(RADIUS_CHIP))
+        .cursor_pointer()
+        .hover(|s| s.bg(TRACK))
+        .active(|s| s.bg(SOFT_HOVER))
+        .label(format!("{label}：{tip}"))
+        .tooltip(
+            text(format!("{label} · {tip}"))
+                .text_size(px(TEXT_META))
+                .font_family(SERIF.family),
+        )
+        .child(icons::ui_icon(
+            icon,
+            12.0,
+            AdaptiveColor::rgb(INK, 0xe8e2d8),
+        ))
+        .child(
+            text(label.to_owned())
+                .text_size(px(TEXT_META))
+                .font_family(SERIF.family)
+                .text_color(move || theme().muted_foreground),
+        )
+}
+
+fn tool_sep() -> View {
+    view().w(px(1.0)).h(px(14.0)).bg(PAPER_EDGE).mx_1()
 }
 
 /// 源文本栏的篇名行：篇名 · 字符数。
@@ -309,6 +393,8 @@ pub fn App() -> impl IntoElement {
     let edit_mode = signal(EditMode::Source);
     // `set_value` 整篇替换会把装饰随编辑挪走；替换之后加一，让装饰按新文本重新算。
     let deco_rev = signal(0u32);
+    // 工具栏「查找」：有选区时用选区作查询，再 FindNext；无选区时在已有查询上继续找。
+    let find_query = signal(String::new());
     let rich = signal(RichView::from_source(
         &ws.with_untracked(|w| w.source().to_owned()),
     ));
@@ -384,7 +470,7 @@ pub fn App() -> impl IntoElement {
 
     // ── 顶栏：左 品牌 + 样例分段；中 预设分段；右 印匣开关 + 主按钮 ──
     let samples = segment_track().children(Sample::ALL.map(move |sample| {
-        segment_item(sample.label(), move || {
+        segment_item_icon(sample.label(), Some(icons::SAMPLE), move || {
             ws.with(|w| w.current_sample() == sample)
         })
         .on_press(move || {
@@ -409,7 +495,13 @@ pub fn App() -> impl IntoElement {
     }));
 
     let presets = segment_track().children(Preset::ALL.map(move |preset| {
-        segment_item(preset.short_label(), move || {
+        let icon = match preset {
+            Preset::Keben => icons::PRESET_BLOCK,
+            Preset::Annotated => icons::PRESET_ANNOTATE,
+            Preset::Modern => icons::PRESET_MODERN,
+            Preset::Baiwen => icons::PRESET_PLAIN,
+        };
+        segment_item_icon(preset.short_label(), Some(icon), move || {
             ws.with(|w| w.preset() == preset)
         })
         .on_press(move || {
@@ -419,6 +511,9 @@ pub fn App() -> impl IntoElement {
     }));
 
     let tray_toggle = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
         .px_3()
         .py_1()
         .rounded(px(RADIUS_ITEM))
@@ -431,6 +526,11 @@ pub fn App() -> impl IntoElement {
                 AdaptiveColor::TRANSPARENT
             }
         })
+        .child(icons::ui_icon(
+            icons::SEAL_TRAY,
+            13.0,
+            AdaptiveColor::rgb(INK, 0xe8e2d8),
+        ))
         .child(
             text("印匣")
                 .text_size(px(TEXT_UI))
@@ -458,6 +558,9 @@ pub fn App() -> impl IntoElement {
         status.set(export_note(&result, &dir));
     };
     let export = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
         .px_4()
         .py_1()
         .rounded(px(RADIUS_PANEL))
@@ -465,6 +568,11 @@ pub fn App() -> impl IntoElement {
         .bg(VERMILION_FILL)
         .hover(|s| s.bg(VERMILION_HOVER))
         .active(|s| s.bg(VERMILION_PRESS))
+        .child(icons::ui_icon(
+            icons::EXPORT,
+            13.0,
+            AdaptiveColor::rgb(0xffffff, 0xffffff),
+        ))
         .child(
             text("导出 SVG")
                 .text_size(px(TEXT_UI))
@@ -490,9 +598,22 @@ pub fn App() -> impl IntoElement {
                 .items_center()
                 .gap_3()
                 .child(
-                    text("誊录")
-                        .font_family(SERIF.family)
-                        .text_size(px(TEXT_BRAND)),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            image(icons::LOGO)
+                                .w(px(22.0))
+                                .h(px(22.0))
+                                .rounded(px(4.0))
+                                .flex_shrink_0(),
+                        )
+                        .child(
+                            text("誊录")
+                                .font_family(SERIF.family)
+                                .text_size(px(TEXT_BRAND)),
+                        ),
                 )
                 .child(samples),
         )
@@ -506,116 +627,185 @@ pub fn App() -> impl IntoElement {
                 .child(export),
         );
 
+    // 把选区 / 当前行变成源文本标记，再刷新编辑器与预览（富文本坐标先映回源码）。
+    let apply_mark_op = move |op: MarkOp| {
+        let Some(api) = ed.api::<EditorApi>() else {
+            return;
+        };
+        let sels = api.selections();
+        let Some(sel) = sels.last() else {
+            return;
+        };
+        let mode = edit_mode.get_untracked();
+        let source = ws.with_untracked(|w| w.source().to_owned());
+        let (src_start, src_end) = match mode {
+            EditMode::Source => {
+                let a = model::position_to_offset(&source, sel.anchor.line, sel.anchor.column);
+                let b = model::position_to_offset(&source, sel.head.line, sel.head.column);
+                (a.min(b), a.max(b))
+            }
+            EditMode::Rich => {
+                let view = rich.get_untracked();
+                let a =
+                    model::position_to_offset(&view.display, sel.anchor.line, sel.anchor.column);
+                let b = model::position_to_offset(&view.display, sel.head.line, sel.head.column);
+                let (a, b) = (a.min(b), a.max(b));
+                (
+                    view.display_offset_to_source(a),
+                    view.display_offset_to_source(b),
+                )
+            }
+        };
+        let result = edit_marks::apply_mark(&source, src_start, src_end, op);
+        ws.update(|w| w.set_source(&result.source));
+        let view = RichView::from_source(&result.source);
+        rich.set(view.clone());
+        match mode {
+            EditMode::Source => {
+                api.set_value(result.source.clone());
+                let (l1, c1) = model::offset_to_position(&result.source, result.caret_start);
+                let (l2, c2) = model::offset_to_position(&result.source, result.caret_end);
+                api.set_selections(vec![EditorSelection::new(
+                    EditorPosition::new(l1, c1),
+                    EditorPosition::new(l2, c2),
+                )]);
+            }
+            EditMode::Rich => {
+                api.set_value(view.display.clone());
+                deco_rev.update(|n| *n += 1);
+                let d1 = view.source_offset_to_display(result.caret_start);
+                let d2 = view.source_offset_to_display(result.caret_end);
+                let (l1, c1) = model::offset_to_position(&view.display, d1);
+                let (l2, c2) = model::offset_to_position(&view.display, d2);
+                api.set_selections(vec![EditorSelection::new(
+                    EditorPosition::new(l1, c1),
+                    EditorPosition::new(l2, c2),
+                )]);
+            }
+        }
+        api.focus();
+    };
+
     // ── 左栏：源文本稿纸（篇名 · 字符数 + 收起；编辑器撑满） ──
-    let source_column =
-        when(
-            move || source_open.get(),
-            move || {
-                let editor_el = editor()
-                    .component_ref(&ed)
-                    .default_value(ws.with_untracked(|w| w.source().to_owned()))
-                    .language(move || match edit_mode.get() {
-                        EditMode::Source => SharedString::from(tenglu_syntax::LANG_SOURCE),
-                        EditMode::Rich => SharedString::from(tenglu_syntax::LANG_RICH),
-                    })
-                    .decorations(move || {
-                        let rev = deco_rev.get();
-                        let mut out = if edit_mode.get() == EditMode::Rich {
-                            rich.with(|v| v.decorations())
-                        } else {
-                            Vec::<EditorDecoration>::new()
-                        };
-                        // 装饰列表与上次相等时不会重新解析位置；整篇替换后靠这个空装饰让列表变化，
-                        // 促使编辑器按当前文本重新解析。
-                        if rev % 2 == 1 {
-                            out.push(EditorDecoration::default());
+    let source_column = when(
+        move || source_open.get(),
+        move || {
+            let editor_el = editor()
+                .component_ref(&ed)
+                .default_value(ws.with_untracked(|w| w.source().to_owned()))
+                .search(move || {
+                    let q = find_query.get();
+                    if q.is_empty() {
+                        None
+                    } else {
+                        Some(EditorSearch::new(q))
+                    }
+                })
+                .language(move || match edit_mode.get() {
+                    EditMode::Source => SharedString::from(tenglu_syntax::LANG_SOURCE),
+                    EditMode::Rich => SharedString::from(tenglu_syntax::LANG_RICH),
+                })
+                .decorations(move || {
+                    let rev = deco_rev.get();
+                    let mut out = if edit_mode.get() == EditMode::Rich {
+                        rich.with(|v| v.decorations())
+                    } else {
+                        Vec::<EditorDecoration>::new()
+                    };
+                    // 装饰列表与上次相等时不会重新解析位置；整篇替换后靠这个空装饰让列表变化，
+                    // 促使编辑器按当前文本重新解析。
+                    if rev % 2 == 1 {
+                        out.push(EditorDecoration::default());
+                    }
+                    out
+                })
+                .line_numbers(move || edit_mode.get() == EditMode::Source)
+                .font_family(SERIF.family)
+                .font_size(Points(14.0))
+                .line_height(Points(22.0))
+                .soft_wrap(true)
+                .folding(false)
+                .auto_close(false)
+                .auto_indent(false)
+                .indent_guides(false)
+                .accessibility_label("源文本")
+                .on_change(move |written: &SharedString| {
+                    match edit_mode.get_untracked() {
+                        EditMode::Source => {
+                            ws.update(|w| w.set_source(written));
+                            rich.set(RichView::from_source(written));
                         }
-                        out
-                    })
-                    .line_numbers(move || edit_mode.get() == EditMode::Source)
-                    .font_family(SERIF.family)
-                    .font_size(Points(14.0))
-                    .line_height(Points(22.0))
-                    .soft_wrap(true)
-                    .folding(false)
-                    .auto_close(false)
-                    .auto_indent(false)
-                    .indent_guides(false)
-                    .accessibility_label("源文本")
-                    .on_change(move |written: &SharedString| {
+                        EditMode::Rich => {
+                            let current = rich.get_untracked();
+                            if let Some(source) = current.apply_display(written) {
+                                ws.update(|w| w.set_source(&source));
+                                rich.set(RichView::from_source(&source));
+                            } else {
+                                // 写回失败：恢复投影，避免弄丢标记
+                                if let Some(api) = ed.api::<EditorApi>() {
+                                    api.set_value(current.display.clone());
+                                    deco_rev.update(|n| *n += 1);
+                                }
+                            }
+                        }
+                    }
+                })
+                .on_selection_change(move |selections: &Vec<EditorSelection>| {
+                    if let Some(sel) = selections.last() {
                         match edit_mode.get_untracked() {
                             EditMode::Source => {
-                                ws.update(|w| w.set_source(written));
-                                rich.set(RichView::from_source(written));
+                                ws.update(|w| w.set_caret(sel.head.line, sel.head.column));
                             }
                             EditMode::Rich => {
-                                let current = rich.get_untracked();
-                                if let Some(source) = current.apply_display(written) {
-                                    ws.update(|w| w.set_source(&source));
-                                    rich.set(RichView::from_source(&source));
-                                } else {
-                                    // 写回失败：恢复投影，避免弄丢标记
-                                    if let Some(api) = ed.api::<EditorApi>() {
-                                        api.set_value(current.display.clone());
-                                        deco_rev.update(|n| *n += 1);
-                                    }
-                                }
+                                let view = rich.get_untracked();
+                                let disp_off = model::position_to_offset(
+                                    &view.display,
+                                    sel.head.line,
+                                    sel.head.column,
+                                );
+                                let src_off = view.display_offset_to_source(disp_off);
+                                ws.update(|w| {
+                                    let (line, column) =
+                                        model::offset_to_position(w.source(), src_off);
+                                    w.set_caret(line, column);
+                                });
                             }
                         }
-                    })
-                    .on_selection_change(move |selections: &Vec<EditorSelection>| {
-                        if let Some(sel) = selections.last() {
-                            match edit_mode.get_untracked() {
-                                EditMode::Source => {
-                                    ws.update(|w| w.set_caret(sel.head.line, sel.head.column));
-                                }
-                                EditMode::Rich => {
-                                    let view = rich.get_untracked();
-                                    let disp_off = model::position_to_offset(
-                                        &view.display,
-                                        sel.head.line,
-                                        sel.head.column,
-                                    );
-                                    let src_off = view.display_offset_to_source(disp_off);
-                                    ws.update(|w| {
-                                        let (line, column) =
-                                            model::offset_to_position(w.source(), src_off);
-                                        w.set_caret(line, column);
-                                    });
-                                }
-                            }
-                        }
-                    })
-                    .size_full();
-                view()
-                    .w(move || px(source_px()))
-                    .flex_shrink_0()
-                    .min_w(px(0.0))
-                    .flex_col()
-                    .bg(move || theme().background)
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_1()
-                            .child(
-                                text(move || ws.with(source_meta))
-                                    .text_size(px(TEXT_META))
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        segment_track().children([
-                                            segment_item("源码", move || {
-                                                edit_mode.get() == EditMode::Source
-                                            })
-                                            .on_press(move || {
+                    }
+                })
+                .size_full();
+            view()
+                .w(move || px(source_px()))
+                .flex_shrink_0()
+                .min_w(px(0.0))
+                .flex_col()
+                .bg(move || theme().background)
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .px_3()
+                        .py_1()
+                        .child(
+                            text(move || ws.with(source_meta))
+                                .text_size(px(TEXT_META))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    segment_track().children([
+                                        segment_item_icon(
+                                            "源码",
+                                            Some(icons::SOURCE_MODE),
+                                            move || edit_mode.get() == EditMode::Source,
+                                        )
+                                        .on_press(
+                                            move || {
                                                 if edit_mode.get_untracked() == EditMode::Source {
                                                     return;
                                                 }
@@ -625,11 +815,15 @@ pub fn App() -> impl IntoElement {
                                                         .with_untracked(|w| w.source().to_owned());
                                                     api.set_value(src);
                                                 }
-                                            }),
-                                            segment_item("富文本", move || {
-                                                edit_mode.get() == EditMode::Rich
-                                            })
-                                            .on_press(move || {
+                                            },
+                                        ),
+                                        segment_item_icon(
+                                            "富文本",
+                                            Some(icons::RICH_MODE),
+                                            move || edit_mode.get() == EditMode::Rich,
+                                        )
+                                        .on_press(
+                                            move || {
                                                 if edit_mode.get_untracked() == EditMode::Rich {
                                                     return;
                                                 }
@@ -642,35 +836,140 @@ pub fn App() -> impl IntoElement {
                                                     api.set_value(view.display);
                                                     deco_rev.update(|n| *n += 1);
                                                 }
-                                            }),
-                                        ]),
+                                            },
+                                        ),
+                                    ]),
+                                )
+                                .child(
+                                    ghost_icon(
+                                        "收起源码",
+                                        Some((icons::COLLAPSE, AdaptiveColor::rgb(INK, 0xe8e2d8))),
                                     )
-                                    .child(
-                                        ghost("收起源码").on_press(move || source_open.set(false)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        view()
-                            .test_id("source")
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .overflow_hidden()
-                            .child(editor_el),
-                    )
-            },
-        );
+                                    .on_press(move || source_open.set(false)),
+                                ),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(move || theme().border)
+                        .bg(move || theme().background)
+                        .child(tool_btn("撤销", "撤销上一步编辑", icons::UNDO).on_press(
+                            move || {
+                                if let Some(api) = ed.api::<EditorApi>() {
+                                    api.run(EditorCommand::Undo);
+                                    api.focus();
+                                }
+                            },
+                        ))
+                        .child(tool_btn("重做", "重做已撤销的编辑", icons::REDO).on_press(
+                            move || {
+                                if let Some(api) = ed.api::<EditorApi>() {
+                                    api.run(EditorCommand::Redo);
+                                    api.focus();
+                                }
+                            },
+                        ))
+                        .child(
+                            tool_btn("查找", "用选区查找下一处；无选区则继续", icons::FIND)
+                                .on_press(move || {
+                                    if let Some(api) = ed.api::<EditorApi>() {
+                                        let selected = api.selected_text();
+                                        if !selected.is_empty() {
+                                            find_query.set(selected);
+                                        }
+                                        if find_query.with_untracked(|q| !q.is_empty()) {
+                                            api.run(EditorCommand::FindNext);
+                                        }
+                                        api.focus();
+                                    }
+                                }),
+                        )
+                        .child(tool_sep())
+                        .child(
+                            tool_btn("篇题", "整行写成 # 篇题", icons::HEADING)
+                                .on_press(move || apply_mark_op(MarkOp::Heading)),
+                        )
+                        .child(
+                            tool_btn("二级", "整行写成 ## 二级篇题", icons::SUBHEADING)
+                                .on_press(move || apply_mark_op(MarkOp::Subheading)),
+                        )
+                        .child(
+                            tool_btn("落款", "整行写成 > 落款", icons::COLOPHON)
+                                .on_press(move || apply_mark_op(MarkOp::Colophon)),
+                        )
+                        .child(
+                            tool_btn("注释", "整行写成 % 注释", icons::COMMENT)
+                                .on_press(move || apply_mark_op(MarkOp::Comment)),
+                        )
+                        .child(tool_sep())
+                        .child(
+                            tool_btn("夹注", "把选区包成 {{小字}}", icons::JIAZHU)
+                                .on_press(move || apply_mark_op(MarkOp::Jiazhu)),
+                        )
+                        .child(
+                            tool_btn("校改", "把选区写成 [原>改]", icons::REVISION)
+                                .on_press(move || apply_mark_op(MarkOp::Revision)),
+                        )
+                        .child(
+                            tool_btn("增补", "写成 [>增]", icons::ADDITION)
+                                .on_press(move || apply_mark_op(MarkOp::Addition)),
+                        )
+                        .child(
+                            tool_btn("删除", "写成 [删>]", icons::DELETION)
+                                .on_press(move || apply_mark_op(MarkOp::Deletion)),
+                        )
+                        .child(tool_sep())
+                        .child(
+                            tool_btn("侧批", "在选区后插入 {侧:}", icons::SIDE_NOTE)
+                                .on_press(move || apply_mark_op(MarkOp::SideNote)),
+                        )
+                        .child(
+                            tool_btn("眉批", "在选区后插入 {眉N:}", icons::HEAD_NOTE)
+                                .on_press(move || apply_mark_op(MarkOp::HeadNote)),
+                        )
+                        .child(
+                            tool_btn("脚注", "在选区后插入 {脚N:}", icons::FOOT_NOTE)
+                                .on_press(move || apply_mark_op(MarkOp::FootNote)),
+                        )
+                        .child(
+                            tool_btn("专名", "把选区包成 _专名_", icons::PROPER_NAME)
+                                .on_press(move || apply_mark_op(MarkOp::ProperName)),
+                        )
+                        .child(
+                            tool_btn("书名", "把选区包成 《书名》", icons::BOOK_TITLE)
+                                .on_press(move || apply_mark_op(MarkOp::BookTitle)),
+                        ),
+                )
+                .child(
+                    view()
+                        .test_id("source")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_hidden()
+                        .child(editor_el),
+                )
+        },
+    );
 
     // ── 右栏：案头阅览台（微暖灰底托纸叶；印匣面板在上，翻叶与印章检视在纸下） ──
     // 专注预览的「展开源码」浮在案头左上角，不占高度，纸叶仍按整个案头居中、尽量放大
     let expand_row = when(
         move || !source_open.get(),
         move || {
-            view()
-                .absolute()
-                .top_0()
-                .left_0()
-                .child(ghost("展开源码").on_press(move || source_open.set(true)))
+            view().absolute().top_0().left_0().child(
+                ghost_icon(
+                    "展开源码",
+                    Some((icons::EXPAND, AdaptiveColor::rgb(INK, 0xe8e2d8))),
+                )
+                .on_press(move || source_open.set(true)),
+            )
         },
     );
 
@@ -697,9 +996,20 @@ pub fn App() -> impl IntoElement {
                 .border_color(PAPER_EDGE)
                 .bg(move || theme().background)
                 .child(
-                    text("选印")
-                        .text_size(px(TEXT_META))
-                        .text_color(move || theme().muted_foreground),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(icons::ui_icon(
+                            icons::PICK_SEAL,
+                            12.0,
+                            AdaptiveColor::rgb(MUTED, MUTED),
+                        ))
+                        .child(
+                            text("选印")
+                                .text_size(px(TEXT_META))
+                                .text_color(move || theme().muted_foreground),
+                        ),
                 )
                 .children(STAMP_BOX.each_ref().map(move |t| {
                     let index = STAMP_BOX.iter().position(|x| x.key == t.key).unwrap_or(0);
@@ -711,10 +1021,16 @@ pub fn App() -> impl IntoElement {
                         .text_size(px(TEXT_META))
                         .text_color(move || theme().muted_foreground),
                 )
-                .child(ghost("完成").on_press(move || {
-                    tray.set(false);
-                    ws.update(|w| w.disarm());
-                }))
+                .child(
+                    ghost_icon(
+                        "完成",
+                        Some((icons::DONE, AdaptiveColor::rgb(INK, 0xe8e2d8))),
+                    )
+                    .on_press(move || {
+                        tray.set(false);
+                        ws.update(|w| w.disarm());
+                    }),
+                )
         },
     );
 
@@ -837,8 +1153,10 @@ pub fn App() -> impl IntoElement {
         .flex_shrink_0()
         .gap_3()
         .child(
-            pager_arrow("‹", "上一叶", move || ws.with(|w| w.leaf() == 0))
-                .on_press(move || ws.update(|w| w.prev_leaf())),
+            pager_arrow("上一叶", icons::LEAF_PREV, move || {
+                ws.with(|w| w.leaf() == 0)
+            })
+            .on_press(move || ws.update(|w| w.prev_leaf())),
         )
         .child(
             text(move || ws.with(|w| format!("第 {} / {} 叶", w.leaf() + 1, w.leaves())))
@@ -846,7 +1164,7 @@ pub fn App() -> impl IntoElement {
                 .text_color(move || theme().muted_foreground),
         )
         .child(
-            pager_arrow("›", "下一叶", move || {
+            pager_arrow("下一叶", icons::LEAF_NEXT, move || {
                 ws.with(|w| w.leaf() + 1 >= w.leaves())
             })
             .on_press(move || ws.update(|w| w.next_leaf())),
@@ -882,25 +1200,52 @@ pub fn App() -> impl IntoElement {
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(
-                    chip("放大".into(), false)
-                        .on_press(move || ws.update(|w| w.scale_selected(SCALE_STEP))),
+                    chip_icon(
+                        "放大".into(),
+                        Some((icons::ZOOM_IN, AdaptiveColor::rgb(INK, 0xe8e2d8))),
+                        false,
+                    )
+                    .on_press(move || ws.update(|w| w.scale_selected(SCALE_STEP))),
                 )
                 .child(
-                    chip("缩小".into(), false)
-                        .on_press(move || ws.update(|w| w.scale_selected(1.0 / SCALE_STEP))),
+                    chip_icon(
+                        "缩小".into(),
+                        Some((icons::ZOOM_OUT, AdaptiveColor::rgb(INK, 0xe8e2d8))),
+                        false,
+                    )
+                    .on_press(move || ws.update(|w| w.scale_selected(1.0 / SCALE_STEP))),
                 )
                 .child(
-                    chip("左倾".into(), false)
-                        .on_press(move || ws.update(|w| w.rotate_selected(-ROTATE_STEP_DEG))),
+                    chip_icon(
+                        "左倾".into(),
+                        Some((icons::ROTATE_LEFT, AdaptiveColor::rgb(INK, 0xe8e2d8))),
+                        false,
+                    )
+                    .on_press(move || ws.update(|w| w.rotate_selected(-ROTATE_STEP_DEG))),
                 )
                 .child(
-                    chip("右倾".into(), false)
-                        .on_press(move || ws.update(|w| w.rotate_selected(ROTATE_STEP_DEG))),
+                    chip_icon(
+                        "右倾".into(),
+                        Some((icons::ROTATE_RIGHT, AdaptiveColor::rgb(INK, 0xe8e2d8))),
+                        false,
+                    )
+                    .on_press(move || ws.update(|w| w.rotate_selected(ROTATE_STEP_DEG))),
                 )
                 .child(
-                    chip("撤印".into(), false).on_press(move || ws.update(|w| w.remove_selected())),
+                    chip_icon(
+                        "撤印".into(),
+                        Some((icons::REMOVE_SEAL, AdaptiveColor::rgb(INK, 0xe8e2d8))),
+                        false,
+                    )
+                    .on_press(move || ws.update(|w| w.remove_selected())),
                 )
-                .child(ghost("取消选中").on_press(move || ws.update(|w| w.deselect())))
+                .child(
+                    ghost_icon(
+                        "取消选中",
+                        Some((icons::DESELECT, AdaptiveColor::rgb(INK, 0xe8e2d8))),
+                    )
+                    .on_press(move || ws.update(|w| w.deselect())),
+                )
         },
     );
 
