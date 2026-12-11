@@ -24,6 +24,10 @@
 //!   删除在原字上加朱色删除线；增补不占格，在字缝的右界行上画朱色补字符号（小三角）并写朱色小字。
 //! - **批注**（阶段 3）：侧批、眉批、脚注按 [`LayoutOptions::notes`] 开关绘制，规则见 [`crate::notes`]；
 //!   不论画不画，批注锚字的位置都记进 [`DocumentLayout::notes`]。锚点（`Anchor`）只记位置，供阶段 4 的印章使用。
+//! - **书名线 / 专名线**（阶段 B3）：[`LayoutOptions::title_lines`] 打开时，书名号 `《…》` 不占格，
+//!   在被包裹字的**左侧**画朱色细波浪线；`_专名_` 画朱色单细直线。线条紧贴字格左缘、离左界行留出净空，
+//!   跨列时在上一列末字底端断开、下一列首字顶端续画。关闭（默认）时 `《》` 照旧（现代本竖排 `︽︾`，
+//!   句读 / 白文本整对删除），`_` 只是不占格的标记、什么也不画。
 
 use crate::book::BookSpec;
 use crate::grid::judou_mark;
@@ -50,6 +54,14 @@ const SUB_RING_STROKE: f32 = 0.05;
 const SUB_DOT_RADIUS: f32 = 0.12;
 const RING_OUT: f32 = 0.03;
 const RING_CLEAR: f32 = 0.02;
+/// 书名线 / 专名线（em）：离字格左缘的距离、波浪振幅、波长、线宽、上下各缩进（跨字 / 跨列处留出断口）
+pub const TITLE_LINE_OFFSET: f32 = 0.10;
+pub const TITLE_WAVE_AMPLITUDE: f32 = 0.035;
+pub const TITLE_WAVE_LENGTH: f32 = 0.34;
+pub const TITLE_LINE_WIDTH: f32 = 0.028;
+pub const TITLE_LINE_INSET: f32 = 0.06;
+/// 专名号标记：`_人名_`。不占格；只有打开书名线时才画专名线
+pub const PROPER_NAME_MARK: char = '_';
 
 /// 按句读风格给锚字（em 空间，原点 `origin`、字号 `size`）配一个圈点。
 /// `gap` 是右界行中线相对正文字格右缘的位置（em，负数在右），细朱圈不越过它。
@@ -96,6 +108,9 @@ pub struct LayoutOptions {
     /// 卷尾题 / 落款（连续的 `> ` 行）排在末叶最左列（各占一列、最后一块落在最左），
     /// 正文已占到末列则顺延到下一叶的最左列。默认 `false`：紧接正文另起一列
     pub colophon_left_end: bool,
+    /// 古籍书名线 / 专名线的颜色。`Some` 时 `《…》` 不占格、改画左侧波浪线，`_…_` 画左侧直线；
+    /// `None`（默认）不画，`《》` 按标点模式照旧处理
+    pub title_lines: Option<Color>,
 }
 
 impl Default for LayoutOptions {
@@ -111,6 +126,7 @@ impl Default for LayoutOptions {
             subheading_indent: 0,
             subheading_mark: None,
             colophon_left_end: false,
+            title_lines: None,
         }
     }
 }
@@ -167,6 +183,12 @@ impl LayoutOptions {
     /// 卷尾题 / 落款排在末叶最左列。
     pub fn with_colophon_left_end(mut self) -> Self {
         self.colophon_left_end = true;
+        self
+    }
+
+    /// 古籍书名线 / 专名线：书名号 `《…》` 去掉、在字左侧画 `color` 细波浪线，`_专名_` 画细直线。
+    pub fn with_title_lines(mut self, color: Color) -> Self {
+        self.title_lines = Some(color);
         self
     }
 }
@@ -296,6 +318,11 @@ enum Tok {
         spans: Vec<Span>,
     },
     Anchor(String),
+    /// 书名线（`wavy`）/ 专名线：覆盖这些正文字序号
+    Line {
+        wavy: bool,
+        ids: std::ops::Range<usize>,
+    },
 }
 
 enum Deco<'a> {
@@ -309,9 +336,37 @@ struct Tokenizer {
     /// 右侧界行中线相对字格右缘的位置（em，负数在右）
     gap: f32,
     next_id: usize,
+    /// 未闭合的 `《` / `_` 起点（正文字序号）
+    open_title: Option<usize>,
+    open_name: Option<usize>,
 }
 
 impl Tokenizer {
+    /// 书名号 / 专名号标记：吃掉返回 `true`。书名线关闭时 `《》` 不归这里管。
+    fn title_mark(&mut self, toks: &mut Vec<Tok>, ch: char) -> bool {
+        let on = self.options.title_lines.is_some();
+        let (wavy, open) = match ch {
+            PROPER_NAME_MARK => (false, &mut self.open_name),
+            '《' | '》' if on => (true, &mut self.open_title),
+            _ => return false,
+        };
+        let start = match (ch, open.take()) {
+            ('《', _) | (PROPER_NAME_MARK, None) => {
+                *open = Some(self.next_id);
+                return true;
+            }
+            (_, Some(start)) => start,
+            (_, None) => return true,
+        };
+        if on && start < self.next_id {
+            toks.push(Tok::Line {
+                wavy,
+                ids: start..self.next_id,
+            });
+        }
+        true
+    }
+
     fn text(&mut self, text: &str, spans: &[Span]) -> Vec<Tok> {
         let mut toks = Vec::new();
         for (k, ch) in text.chars().enumerate() {
@@ -384,6 +439,9 @@ impl Tokenizer {
         span: Option<Span>,
         side_spans: &[Span],
     ) {
+        if self.title_mark(toks, ch) {
+            return;
+        }
         let class = classify(ch);
         match (self.options.punct, class) {
             (PunctMode::Judou, Class::Ju | Class::Dou) => toks.push(Tok::Mark(class == Class::Dou)),
@@ -576,6 +634,8 @@ struct Placer {
     last_mark: Option<(usize, usize, bool)>,
     anchors: Vec<(String, usize, f32)>,
     notes: Vec<(NoteKind, String, std::ops::Range<usize>, Vec<Span>)>,
+    /// 书名线 / 专名线：`(是否波浪, 正文字序号区间)`
+    lines: Vec<(bool, std::ops::Range<usize>)>,
 }
 
 impl Placer {
@@ -598,6 +658,7 @@ impl Placer {
             last_mark: None,
             anchors: Vec::new(),
             notes: Vec::new(),
+            lines: Vec::new(),
         }
     }
 
@@ -660,6 +721,7 @@ impl Placer {
                         .push((*kind, text.clone(), ids.clone(), spans.clone()));
                 }
                 Tok::Anchor(name) => self.anchors.push((name.clone(), self.col, self.y)),
+                Tok::Line { wavy, ids } => self.lines.push((*wavy, ids.clone())),
             }
         }
     }
@@ -847,6 +909,30 @@ impl Placer {
     }
 }
 
+/// 一段书名线（版框坐标，`x` 为线的中轴、`y0..y1` 自上而下）：波浪线拆成首尾相接的圆头短线段。
+fn title_line(wavy: bool, x: f32, y0: f32, y1: f32, font: f32, color: Color) -> Vec<Item> {
+    let width = TITLE_LINE_WIDTH * font;
+    let seg = |from: Point, to: Point| {
+        Item::Stroke(Stroke {
+            from,
+            to,
+            width,
+            color,
+        })
+    };
+    if !wavy {
+        return vec![seg(pt(x, y0), pt(x, y1))];
+    }
+    let wave = TITLE_WAVE_LENGTH * font;
+    let steps = ((y1 - y0) / wave * 12.0).ceil().max(2.0) as usize;
+    let at = |i: usize| {
+        let y = y0 + (y1 - y0) * i as f32 / steps as f32;
+        let phase = (y - y0) / wave * std::f32::consts::TAU;
+        pt(x + TITLE_WAVE_AMPLITUDE * font * phase.sin(), y)
+    };
+    (0..steps).map(|i| seg(at(i), at(i + 1))).collect()
+}
+
 fn pt(x: f32, y: f32) -> Point {
     Point { x, y }
 }
@@ -990,6 +1076,8 @@ impl BookSpec {
             options: *options,
             gap: -self.grid.column_inset() / font,
             next_id: 0,
+            open_title: None,
+            open_name: None,
         };
         let mut placer = Placer::new(cap);
         placer.judou = options.judou;
@@ -1140,6 +1228,34 @@ impl BookSpec {
             let (page, ox, oy) = origin(*col);
             let item = if stretched { &stretch(item, k) } else { item };
             pages[page].items.push(transform(item, font, ox, oy));
+        }
+        if let Some(color) = options.title_lines {
+            // 字格上缘按正文同一规则拉开：top' = k·y + (k − 1)/2
+            let top = |y: f32| {
+                if stretched {
+                    k * y + (k - 1.0) / 2.0
+                } else {
+                    y
+                }
+            };
+            let room = self.grid.column_inset() / font;
+            for (wavy, ids) in &placer.lines {
+                let cells: Vec<(usize, f32)> = ids
+                    .clone()
+                    .filter_map(|id| placer.glyphs.get(id).copied().flatten())
+                    .collect();
+                for run in cells.chunk_by(|a, b| a.0 == b.0) {
+                    let (col, first) = run[0];
+                    let last = run[run.len() - 1].1;
+                    let (page, ox, oy) = origin(col);
+                    let x = ox + font * (1.0 + TITLE_LINE_OFFSET.min(room * 0.45));
+                    let y0 = oy + font * (top(first) + TITLE_LINE_INSET);
+                    let y1 = oy + font * (top(last) + 1.0 - TITLE_LINE_INSET);
+                    pages[page]
+                        .items
+                        .extend(title_line(*wavy, x, y0, y1, font, color));
+                }
+            }
         }
         let mut source_map: Vec<GlyphSpot> = placer
             .spots
@@ -1303,7 +1419,7 @@ impl BookSpec {
 mod tests {
     use super::*;
     use crate::book::{FrameStyle, RulingKind, RulingSpec};
-    use crate::source::parse;
+    use crate::source::{parse, parse_with_spans};
     use crate::{BanxinSpec, PageSpec};
 
     fn close(a: f32, b: f32) -> bool {
@@ -2081,6 +2197,139 @@ mod tests {
         book(rows)
             .spread(BanxinSpec::new(16.0, "經"))
             .layout_document(&parse(src).unwrap(), &opts)
+    }
+
+    fn titled() -> LayoutOptions {
+        LayoutOptions::new(PunctMode::Judou).with_title_lines(Color::Vermilion)
+    }
+
+    /// 本页所有朱色书名线 / 专名线线段（不含句读、版框）。
+    fn title_strokes(page: &DisplayList) -> Vec<&Stroke> {
+        page.strokes()
+            .filter(|s| s.color == Color::Vermilion && close(s.width, TITLE_LINE_WIDTH * 10.0))
+            .collect()
+    }
+
+    #[test]
+    fn title_marks_are_invisible_unless_title_lines_are_on() {
+        let opts = LayoutOptions::new(PunctMode::Judou);
+        let plain = lay(8, "讀通鑑見林甫", opts);
+        let marked = lay(8, "讀《通鑑》見_林甫_", opts);
+        assert_eq!(plain, marked, "关闭时 `《》` 照句读删除、`_` 不占格也不画");
+    }
+
+    #[test]
+    fn modern_mode_keeps_vertical_book_title_brackets() {
+        let p = &lay(8, "讀《通鑑》見_林甫_", normal())[0];
+        assert_eq!(p.text(), "讀︽通鑑︾見林甫");
+        assert!(title_strokes(p).is_empty());
+    }
+
+    #[test]
+    fn book_title_becomes_a_wavy_line_left_of_the_glyphs_without_cells() {
+        let p = &lay(8, "讀《通鑑》見", titled())[0];
+        assert_eq!(p.text(), "讀通鑑見", "書名號不占格");
+        assert_eq!(cell(find(p, '見')), (0, 3.0));
+        let lines = title_strokes(p);
+        assert!(lines.len() > 4, "波浪线由多段组成");
+        let (top, bottom) = (find(p, '通').origin.y, find(p, '鑑').origin.y + 10.0);
+        let left = find(p, '通').origin.x + 10.0;
+        let xs: Vec<f32> = lines.iter().flat_map(|s| [s.from.x, s.to.x]).collect();
+        assert!(xs.iter().any(|x| *x > left + 0.45 + EPS), "确实起伏");
+        for s in &lines {
+            for q in [s.from, s.to] {
+                // 紧贴字格左缘，留在左界行（列距 12、字 10：界行在字格左缘外 1 处）之内
+                assert!(q.x > left && q.x < left + 1.0 - 0.1, "x = {}", q.x);
+                assert!(q.y > top && q.y < bottom, "只覆盖书名二字");
+            }
+        }
+    }
+
+    #[test]
+    fn proper_name_is_one_straight_line_and_distinct_from_the_wave() {
+        let p = &lay(8, "曰_林甫_之爲", titled())[0];
+        assert_eq!(p.text(), "曰林甫之爲");
+        let lines = title_strokes(p);
+        assert_eq!(lines.len(), 1);
+        let line = lines[0];
+        assert!(close(line.from.x, line.to.x), "直线");
+        assert!(close(line.from.y, find(p, '林').origin.y + 0.6));
+        assert!(close(line.to.y, find(p, '甫').origin.y + 10.0 - 0.6));
+    }
+
+    #[test]
+    fn title_line_breaks_at_the_column_foot_and_continues_at_the_next_top() {
+        // 每列 4 字：「讀書通鑑」排满首列，「紀事」续到第二列
+        let p = &lay(4, "讀書《通鑑紀事》本末", titled())[0];
+        assert_eq!(cell(find(p, '鑑')), (0, 3.0));
+        assert_eq!(cell(find(p, '紀')), (1, 0.0));
+        let lines = title_strokes(p);
+        let in_col = |c: usize| {
+            let left = 7.0 + 12.0 * c as f32 + 10.0;
+            lines
+                .iter()
+                .filter(|s| s.from.x > left && s.from.x < left + 1.0)
+                .collect::<Vec<_>>()
+        };
+        let (first, second) = (in_col(0), in_col(1));
+        assert!(!first.is_empty() && !second.is_empty());
+        assert_eq!(first.len() + second.len(), lines.len());
+        let max_y = first
+            .iter()
+            .map(|s| s.to.y.max(s.from.y))
+            .fold(0.0, f32::max);
+        let min_y = second
+            .iter()
+            .map(|s| s.to.y.min(s.from.y))
+            .fold(f32::MAX, f32::min);
+        assert!(
+            max_y < find(p, '鑑').origin.y + 10.0,
+            "首列在末字底端前断开"
+        );
+        assert!(min_y > find(p, '紀').origin.y, "次列从首字顶端续画");
+        assert!(min_y < find(p, '紀').origin.y + 1.0);
+    }
+
+    #[test]
+    fn title_line_follows_the_row_pitch() {
+        let book = BookSpec::new(
+            PageSpec::new(3, 8, 10.0)
+                .with_column_pitch(15.5)
+                .with_row_pitch(11.0),
+        );
+        let p = &book.layout_document(&parse("讀_林甫_").unwrap(), &titled())[0];
+        let line = title_strokes(p)[0];
+        let (lin, fu) = (find(p, '林'), find(p, '甫'));
+        assert!(close(line.from.y, lin.origin.y + 0.6));
+        assert!(close(line.to.y, fu.origin.y + 10.0 - 0.6));
+    }
+
+    #[test]
+    fn source_map_stays_exact_when_title_brackets_and_name_marks_are_dropped() {
+        let src = "初，讀《通鑑》見_林甫_。";
+        let layout = book(8).place_spanned(
+            &parse_with_spans(src).unwrap().0,
+            Some(&parse_with_spans(src).unwrap().1),
+            &titled(),
+        );
+        assert_eq!(
+            layout.source_map.len(),
+            7,
+            "初讀通鑑見林甫：标记与标点都不进映射"
+        );
+        for spot in &layout.source_map {
+            let ch = src[spot.span.start..spot.span.end].chars().next().unwrap();
+            assert!(!"《》_，。".contains(ch), "区间不落在标记上");
+        }
+        let p = &layout.pages[0];
+        for g in big(p) {
+            let spot = layout
+                .source_map
+                .iter()
+                .find(|s| s.bounds.x == g.origin.x && s.bounds.y == g.origin.y)
+                .unwrap();
+            assert_eq!(&src[spot.span.start..spot.span.end], g.ch.to_string());
+        }
     }
 
     #[test]

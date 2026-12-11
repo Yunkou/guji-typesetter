@@ -37,6 +37,8 @@
 | `{眉:批语}` / `{眉N:批语}` | 眉批（天头） | |
 | `{脚:释文}` / `{脚N:释文}` | 脚注（地脚），按出现顺序自动编号 | |
 | `{锚:名}` | 不占位的命名锚点，供侧车里的语义锚点引用 | `敬書{锚:落款}` |
+| `《书名》` | 书名号（就是现代标点）。现代本竖排成 `︽︾`；句读 / 白文本整对删除；古籍书名线打开时去掉括号、在字左侧画朱色波浪书名线 | `蓋《通鑑》之本末也` |
+| `_专名_` | 专名号（人名、地名、朝代名）。`_` 永远不占格；古籍书名线打开时在字左侧画朱色单细直线，其余模式什么也不画 | `則_林甫_之爲也`、`_廬陵__楊萬里_敘` |
 | `\x` | 转义：`\{ \} \[ \] \> \\` 当字面字符 | |
 
 补充规则：
@@ -45,6 +47,8 @@
 - 批注标记写在被批文字**之后、后随标点之前**（`…苦厄{眉5:…}。`），这样锚定文字是连续的。
 - **锚点字数 N** 数的是紧邻其前的**正文字**，按**校改后**的文字计，跳过标点、夹注与其他批注。
 - 标记不嵌套（夹注里不能再放批注，批语里不能再放夹注）。夹注/批语里要写 `}` 就转义。
+- 专名号 `_` 成对出现、按出现顺序开合：`_廬陵__楊萬里_` 是两个相邻专名（中间留断口），未闭合的 `_` 只是不画线。
+  `_` 是 ASCII，与现代标点不冲突；古文正文里不会出现字面下划线，所以不提供转义。书名号 `《》` 就用现代标点本身，不另设语法。
 - 孤立的 `}` `]`、未闭合的标记、未知标签、缺 `:` 或 `>`、空内容都是**解析错误**，报错带段落起始行号，不会悄悄吞掉。
 
 ### 校改的两种呈现
@@ -201,6 +205,18 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
   第 `page` 页、相对版框宽高的比例位置。适合引首章、压角章、藏书印；正文增删不会让它动。
 - **语义锚点** `{"type":"semantic","anchor":"落款","dx_em":-1.0,"dy_em":1.5}`
   绑定源文本里的 `{锚:落款}`，再偏移 `(dx, dy)` 个字号（x 仍向左为正）。落款挪到下一页，印章跟着走。引用了不存在的锚点必须报错。
+- **列格锚点**（阶段 B3）`{"type":"cell","page":1,"col":1,"row":13,"dx_em":0,"dy_em":0}`
+  第 `page` 叶、第 `col` 列（从 1 起、自右向左，右半叶接左半叶连续计；9 列的筒子页是 1–18）、第 `row` 格（从 1 起）的
+  **字格中心**，可再按字号微调。列宽内的小印（`size_em` 取 0.6–0.92）用它严丝合缝地落进空格：不压正文、不压界行。
+  `page` / `col` / `row` 必须是从 1 起的整数；越出行款报错（`OverlayError::CellOutOfRange`）。
+
+**《通鑑紀事本末・敘》样例**（`samples/tongjian-xu.tenglu.json`）的 3 枚列宽内小印，都是列格锚点：
+
+| id | 印式 | 尺寸（em） | 落位 |
+| --- | --- | --- | --- |
+| `luling` | 椭圆朱文引首印「廬陵」 | 0.62 × 0.92 | 第 1 叶第 1 列第 11 格（卷首题下空位） |
+| `chengzhai` | 朱文方印「誠齋」 | 0.88 × 0.88 | 第 1 叶第 1 列第 13 格 |
+| `yang-wanli-yin` | 白文方印「楊萬里印」 | 0.90 × 0.90 | 第 2 叶第 18 列（落款列）第 21 格，落款「敘」下 |
 
 ### 与引擎的关系
 
@@ -245,6 +261,21 @@ macOS 用系统楷体，Linux 上有 `fonts-arphic-ukai` 就用文鼎楷体，�
 `cargo run -p guji-svg --example tongjian_b1_svg` 生成第一叶 `samples/preview/tongjian-xu-b1.svg`（测试 `tests/tongjian_b1.rs` 校验它没过期）。
 B1 的版心仍是简式（书名 + 叶码）；三段版心、卷首题缩进、`◎` 篇题、卷尾题见上文 B2，书名线、印章在 B3。
 
+**书名线 / 专名线**（阶段 B3）：`LayoutOptions::with_title_lines(Color::Vermilion)`（字段 `title_lines: Option<Color>`，默认 `None`，
+旧样例逐字节不变）。打开后：
+
+| 源文本 | 古籍模式（`title_lines = Some`） | 现代本 / 关闭时 |
+| --- | --- | --- |
+| `《通鑑》` | `《》` 不占格；被包裹字左侧画朱色细波浪线（振幅 0.035em、波长 0.34em、线宽 0.028em） | 现代标点竖排 `︽通鑑︾`；句读 / 白文本整对删除，不画线 |
+| `_林甫_` | `_` 不占格；字左侧画朱色单细直线（线宽 0.028em） | `_` 不占格，不画线 |
+
+线的中轴在字格左缘外 `min(0.10em, 列缝 × 0.45)`（列距 1.55em 时离左界行还有 0.175em），上下各缩进 0.06em，
+所以相邻专名、相邻字之间自然留出断口；书名跨列时在上一列末字底端断开、在下一列首字顶端续画（跨叶同理）。
+线段都是普通的 `Item::Stroke`（波浪线拆成首尾相接的圆头短线段），SVG 写出器与桌面端不需要新图元。
+`source_map` 只记排出来的字，每个字的区间仍指回它自己的字节——`《》`、`_` 不占字格也不进映射。
+B3 预览：`cargo run -p guji-svg --example tongjian_b3_svg` 生成 `samples/preview/tongjian-xu-b3-leaf{1,2}.svg`
+（参数在 `crates/svg/examples/support/tongjian_b3.rs`，测试 `tests/tongjian_b3.rs` 校验没过期、线不压字不压界行、印章在列宽内不压正文）。
+
 **字格 → 源文本（SourceMap）**：`BookSpec::place_spanned(&doc, Some(&spans), &options)` 与 `place_document` 排出同样的页，
 另外填 `DocumentLayout::source_map: Vec<GlyphSpot>`（`place_document` 留空）。`GlyphSpot { page, bounds, span }`：
 `bounds` 是版框坐标的字格（右上原点、x 向左，`x..x+width` 是字格从右缘到左缘，与 `Glyph::origin` / `size` 一致），
@@ -257,7 +288,8 @@ B1 的版心仍是简式（书名 + 叶码）；三段版心、卷首题缩进�
 
 **印章**（阶段 4）：侧车 `overlays` 只提供参数；引擎以 [`StampSpec`] / [`Item::Stamp`] 落到对应叶。
 `BookSpec::place_overlays(&mut DocumentLayout, &[StampSpec], preset)` 按 `visible_in` 过滤预设，
-纸面锚点用版框比例算中心，语义锚点取 `DocumentLayout::anchors` 再加 `dx_em` / `dy_em`（缺锚报错）。
+纸面锚点用版框比例算中心，语义锚点取 `DocumentLayout::anchors` 再加 `dx_em` / `dy_em`（缺锚报错），
+列格锚点用 `BookSpec::cell_center(col, row)` 取字格中心再加 `dx_em` / `dy_em`（越界报错）。
 `guji-svg` 用手写解析器读 `overlays`（引擎零 JSON 依赖），渲染时按 `SvgOptions::stamp_assets`
 把印章 SVG 嵌进 `<g data-stamp=…>`（平移、旋转、透明度、`mix-blend-mode`）。
 批校本预览盖侧车里全部 `visible_in` 含 `annotated` 的章；现代本 `presets.modern.show.overlays = false`，不盖章。
@@ -271,7 +303,7 @@ B1 的版心仍是简式（书名 + 叶码）；三段版心、卷首题缩进�
 | 预设切换 | `presets` | 古籍批校本（judou + marked + 全部批注 + 盖章）/ 现代整理本（normal + revised + 只留脚注 + 不盖章；无框无界行无版心的单页）/ 影刻白文本（none + revised + 不画批注 + 盖 `visible_in` 含 `baiwen` 的章） |
 | 翻叶 | — | 上一叶 / 下一叶，夹在已排叶数内；重排后叶数变少会自动收回 |
 | 印匣落印 | `overlays` | 印匣选一方印，点纸面即落下：纸面锚点（当前叶、版框比例）、`visible_in` 为当前预设；盖一次就收回印匣 |
-| 点选 / 拖拽 | `overlays[].anchor` | 点中印章即选中（朱色虚线框）；按住拖动平移。锚点类型不变：纸面锚点改比例，语义锚点改 `dx_em / dy_em`，落款章仍跟着落款走 |
+| 点选 / 拖拽 | `overlays[].anchor` | 点中印章即选中（朱色虚线框）；按住拖动平移。锚点类型不变：纸面锚点改比例，语义锚点、列格锚点改 `dx_em / dy_em`，落款章仍跟着落款走 |
 | 缩放 / 倾角 / 撤印 | `size_em`、`rotation_deg` | 每次 ×1.1 或 ÷1.1、宽高同比，夹在 0.6–6 em；每次 ±2°，夹在 ±30°；撤印删掉选中的章 |
 | 导出 SVG | — | 三个预设各排一遍，写 `xinjing-{annotated,modern,baiwen}-leaf-N.svg` 与 `xinjing.overlays.json`（`{"tenglu":1,"overlays":[…]}`，能被 `parse_overlays` 原样读回）到 `~/Documents/Tenglu/`；命令行同路径：`cargo run -p nsh-app-app --example export_sample -- <目录>` |
 

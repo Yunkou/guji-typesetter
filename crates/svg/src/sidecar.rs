@@ -131,6 +131,24 @@ fn stamp_from_object(obj: &Map, index: usize) -> Result<StampSpec, SidecarError>
                 .unwrap_or(0.0);
             StampAnchor::Semantic { name, dx_em, dy_em }
         }
+        "cell" => {
+            let int = |key: &str| {
+                anchor_obj
+                    .get(key)
+                    .and_then(Json::as_f32)
+                    .filter(|v| *v >= 1.0 && v.fract() == 0.0)
+                    .map(|v| v as u32)
+                    .ok_or_else(|| err(format!("anchor.{key} 应是从 1 起的整数")))
+            };
+            let em = |key: &str| anchor_obj.get(key).and_then(Json::as_f32).unwrap_or(0.0);
+            StampAnchor::Cell {
+                page: int("page")?,
+                col: int("col")?,
+                row: int("row")?,
+                dx_em: em("dx_em"),
+                dy_em: em("dy_em"),
+            }
+        }
         other => {
             return Err(err(format!("未知 anchor.type `{other}`")));
         }
@@ -381,6 +399,37 @@ fn parse_number(bytes: &[u8], i: &mut usize) -> Result<Json, SidecarError> {
 mod tests {
     use super::*;
     use guji_engine::StampAnchor;
+
+    #[test]
+    fn parses_tongjian_cell_anchored_seals() {
+        let json = include_str!("../../../samples/tongjian-xu.tenglu.json");
+        let stamps = parse_overlays(json).unwrap();
+        let ids: Vec<&str> = stamps.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["luling", "chengzhai", "yang-wanli-yin"]);
+        assert_eq!(
+            stamps[1].anchor,
+            StampAnchor::Cell {
+                page: 1,
+                col: 1,
+                row: 13,
+                dx_em: 0.0,
+                dy_em: 0.0
+            }
+        );
+        for s in &stamps {
+            assert!(
+                s.width_em <= 0.92 && s.height_em <= 0.92,
+                "{} 在列宽以内",
+                s.id
+            );
+        }
+    }
+
+    #[test]
+    fn cell_anchor_needs_positive_integers() {
+        let json = r#"{"overlays":[{"id":"x","kind":"stamp","asset":"a.svg","size_em":{"width":0.9,"height":0.9},"anchor":{"type":"cell","page":1,"col":0,"row":2}}]}"#;
+        assert!(parse_overlays(json).unwrap_err().0.contains("anchor.col"));
+    }
 
     #[test]
     fn parses_xinjing_overlays() {

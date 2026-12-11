@@ -466,7 +466,7 @@ impl Workspace {
                 *x = (*x + dx / w).clamp(-0.2, 1.2);
                 *y = (*y + dy / h).clamp(-0.4, 1.3);
             }
-            StampAnchor::Semantic { dx_em, dy_em, .. } => {
+            StampAnchor::Semantic { dx_em, dy_em, .. } | StampAnchor::Cell { dx_em, dy_em, .. } => {
                 *dx_em += dx / FONT;
                 *dy_em += dy / FONT;
             }
@@ -626,6 +626,17 @@ pub fn overlays_json(stamps: &[StampSpec]) -> String {
             StampAnchor::Semantic { name, dx_em, dy_em } => format!(
                 "{{ \"type\": \"semantic\", \"anchor\": {}, \"dx_em\": {}, \"dy_em\": {} }}",
                 json_str(name),
+                num(*dx_em),
+                num(*dy_em)
+            ),
+            StampAnchor::Cell {
+                page,
+                col,
+                row,
+                dx_em,
+                dy_em,
+            } => format!(
+                "{{ \"type\": \"cell\", \"page\": {page}, \"col\": {col}, \"row\": {row}, \"dx_em\": {}, \"dy_em\": {} }}",
                 num(*dx_em),
                 num(*dy_em)
             ),
@@ -951,6 +962,7 @@ mod tests {
             match self.anchor {
                 StampAnchor::Page { .. } => "page",
                 StampAnchor::Semantic { .. } => "semantic",
+                StampAnchor::Cell { .. } => "cell",
             }
         }
     }

@@ -67,7 +67,7 @@ fn xu_is_two_leaves_and_nothing_is_dropped() {
         .map(|l| l.trim_start_matches(['#', '>', ' ']))
         .collect::<String>()
         .chars()
-        .filter(|c| !"，。、！？；：《》「」『』（）".contains(*c))
+        .filter(|c| !"，。、！？；：《》「」『』（）_".contains(*c))
         .collect();
     assert_eq!(text, want);
 }

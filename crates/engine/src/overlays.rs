@@ -6,6 +6,8 @@
 //! - **纸面锚点**：相对版框宽高的比例位置，正文增删不会让它动。
 //! - **语义锚点**：绑定 `{锚:名}` 的落点再偏移，落款挪页时印章跟着走；
 //!   引用了不存在的锚点会返回 [`OverlayError::MissingAnchor`]。
+//! - **列格锚点**：第几叶、第几列（自右向左，跨两个半叶连续计）、第几格，印章中心落在该字格中心
+//!   （可再按 em 微调），列宽内的小印据此严丝合缝地落进空格；越出行款返回 [`OverlayError::CellOutOfRange`]。
 //!
 //! 坐标约定与版框一致：原点在版框外缘右上角，x 向左增长。纸面锚点与
 //! [`Stamp::center`] 都以印章**中心**为准。
@@ -22,6 +24,15 @@ pub enum StampAnchor {
     /// 绑定源文本 `{锚:名}`，偏移单位为正文 em（x 向左为正）。
     Semantic {
         name: String,
+        dx_em: f32,
+        dy_em: f32,
+    },
+    /// 第 `page` 页（从 1 起）、第 `col` 列（从 1 起，自右向左，右半叶接左半叶）、第 `row` 格（从 1 起）的
+    /// 字格中心，再偏移 `dx_em / dy_em`（x 向左为正）。
+    Cell {
+        page: u32,
+        col: u32,
+        row: u32,
         dx_em: f32,
         dy_em: f32,
     },
@@ -58,6 +69,12 @@ pub enum OverlayError {
         page: u32,
         pages: usize,
     },
+    /// 列格锚点的列 / 格超出行款
+    CellOutOfRange {
+        stamp_id: String,
+        col: u32,
+        row: u32,
+    },
 }
 
 impl std::fmt::Display for OverlayError {
@@ -74,6 +91,12 @@ impl std::fmt::Display for OverlayError {
                 f,
                 "印章 `{stamp_id}` 落在第 {page} 页，但全书只有 {pages} 页"
             ),
+            OverlayError::CellOutOfRange { stamp_id, col, row } => {
+                write!(
+                    f,
+                    "印章 `{stamp_id}` 的列格锚点（第 {col} 列第 {row} 格）超出行款"
+                )
+            }
         }
     }
 }
@@ -81,6 +104,27 @@ impl std::fmt::Display for OverlayError {
 impl std::error::Error for OverlayError {}
 
 impl BookSpec {
+    /// 第 `col` 列（从 1 起，自右向左，跨两个半叶连续计）第 `row` 格（从 1 起）的字格中心（版框坐标）。
+    /// 超出行款返回 `None`。
+    pub fn cell_center(&self, col: u32, row: u32) -> Option<Point> {
+        let rows = self.grid.rows();
+        let columns = self.grid.columns as usize;
+        let (col, row) = (
+            (col as usize).checked_sub(1)?,
+            (row as usize).checked_sub(1)?,
+        );
+        if row >= rows || columns == 0 || col >= columns * self.halves() {
+            return None;
+        }
+        let (half, c) = (col / columns, col % columns);
+        let origin = self.cell_origin(half * self.grid.cells() + c * rows + row)?;
+        let half_em = self.grid.font_size / 2.0;
+        Some(Point {
+            x: origin.x + half_em,
+            y: origin.y + half_em,
+        })
+    }
+
     /// 把印章落到 `layout` 对应叶的显示列表末尾（按 `z` 升序）。
     ///
     /// `preset` 为 `Some("annotated")` 时只放 `visible_in` 含该名（或 `visible_in` 为空）的章；
@@ -118,6 +162,35 @@ impl BookSpec {
                         Point {
                             x: *x * page_w,
                             y: *y * page_h,
+                        },
+                    )
+                }
+                StampAnchor::Cell {
+                    page,
+                    col,
+                    row,
+                    dx_em,
+                    dy_em,
+                } => {
+                    if *page == 0 || *page as usize > pages {
+                        return Err(OverlayError::PageOutOfRange {
+                            stamp_id: spec.id.clone(),
+                            page: *page,
+                            pages,
+                        });
+                    }
+                    let center = self.cell_center(*col, *row).ok_or_else(|| {
+                        OverlayError::CellOutOfRange {
+                            stamp_id: spec.id.clone(),
+                            col: *col,
+                            row: *row,
+                        }
+                    })?;
+                    (
+                        (*page as usize) - 1,
+                        Point {
+                            x: center.x + *dx_em * font,
+                            y: center.y + *dy_em * font,
                         },
                     )
                 }
@@ -323,5 +396,60 @@ mod tests {
             .place_overlays(&mut layout, &[page_stamp("x", 9, 0.5, 0.5)], None)
             .unwrap_err();
         assert!(matches!(err, OverlayError::PageOutOfRange { page: 9, .. }));
+    }
+
+    fn cell_stamp(id: &str, page: u32, col: u32, row: u32) -> StampSpec {
+        StampSpec {
+            width_em: 0.9,
+            height_em: 0.9,
+            anchor: StampAnchor::Cell {
+                page,
+                col,
+                row,
+                dx_em: 0.0,
+                dy_em: 0.0,
+            },
+            ..page_stamp(id, page, 0.0, 0.0)
+        }
+    }
+
+    #[test]
+    fn cell_anchor_centers_the_stamp_on_the_glyph_cell_across_both_halves() {
+        let book = book();
+        let doc = parse("天地玄黃宇宙洪荒").unwrap();
+        let mut layout = book.place_document(&doc, &LayoutOptions::new(PunctMode::Normal));
+        let stamps = [cell_stamp("a", 1, 1, 2), cell_stamp("b", 1, 6, 4)];
+        book.place_overlays(&mut layout, &stamps, None).unwrap();
+        let page = &layout.pages[0];
+        // 第 1 列第 2 格就是「地」的字格：印心 = 字格中心
+        let di = page.glyphs().find(|g| g.ch == '地').unwrap();
+        let placed: Vec<&Stamp> = page.stamps().collect();
+        assert_eq!(placed[0].center.x, di.origin.x + 5.0);
+        assert_eq!(placed[0].center.y, di.origin.y + 5.0);
+        assert_eq!(placed[0].width, 9.0, "0.9em：列宽以内");
+        // 第 6 列 = 左半叶第 2 列（每半叶 4 列）
+        let want = book.cell_origin(book.grid.cells() + 4 + 3).unwrap();
+        assert_eq!(placed[1].center.x, want.x + 5.0);
+        assert_eq!(placed[1].center.y, want.y + 5.0);
+    }
+
+    #[test]
+    fn cell_anchor_outside_the_grid_is_an_error() {
+        let book = book();
+        let doc = parse("天").unwrap();
+        let mut layout = book.place_document(&doc, &LayoutOptions::new(PunctMode::Normal));
+        for (col, row) in [(0, 1), (9, 1), (1, 0), (1, 5)] {
+            let err = book
+                .place_overlays(&mut layout, &[cell_stamp("x", 1, col, row)], None)
+                .unwrap_err();
+            assert!(
+                matches!(err, OverlayError::CellOutOfRange { .. }),
+                "{col},{row}"
+            );
+        }
+        assert!(matches!(
+            book.place_overlays(&mut layout, &[cell_stamp("x", 3, 1, 1)], None),
+            Err(OverlayError::PageOutOfRange { page: 3, .. })
+        ));
     }
 }

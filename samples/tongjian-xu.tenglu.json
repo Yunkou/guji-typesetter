@@ -1,0 +1,52 @@
+{
+  "tenglu": 1,
+  "source": "tongjian-xu.txt",
+  "meta": { "title": "通鑑紀事本末敘", "edition": "阶段 B3 古籍体例样张", "language": "lzh-Hant" },
+  "overlays": [
+    {
+      "id": "luling",
+      "kind": "stamp",
+      "label": "引首椭圆朱文印「廬陵」",
+      "asset": "stamps/luling.svg",
+      "style": "zhuwen",
+      "color": "#b8302a",
+      "size_em": { "width": 0.62, "height": 0.92 },
+      "anchor": { "type": "cell", "page": 1, "col": 1, "row": 11 },
+      "rotation_deg": 0,
+      "opacity": 0.92,
+      "blend": "multiply",
+      "z": 10,
+      "visible_in": ["annotated"]
+    },
+    {
+      "id": "chengzhai",
+      "kind": "stamp",
+      "label": "朱文方印「誠齋」",
+      "asset": "stamps/chengzhai.svg",
+      "style": "zhuwen",
+      "color": "#b8302a",
+      "size_em": { "width": 0.88, "height": 0.88 },
+      "anchor": { "type": "cell", "page": 1, "col": 1, "row": 13 },
+      "rotation_deg": 0,
+      "opacity": 0.92,
+      "blend": "multiply",
+      "z": 10,
+      "visible_in": ["annotated"]
+    },
+    {
+      "id": "yang-wanli-yin",
+      "kind": "stamp",
+      "label": "白文方印「楊萬里印」",
+      "asset": "stamps/yang-wanli-yin.svg",
+      "style": "baiwen",
+      "color": "#b8302a",
+      "size_em": { "width": 0.9, "height": 0.9 },
+      "anchor": { "type": "cell", "page": 2, "col": 18, "row": 21 },
+      "rotation_deg": 0,
+      "opacity": 0.9,
+      "blend": "multiply",
+      "z": 11,
+      "visible_in": ["annotated"]
+    }
+  ]
+}
