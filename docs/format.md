@@ -62,6 +62,18 @@
 `Document::body_text(RevisionView)` 取只含正文的纯文本，供当前的网格排版使用；
 整书排版直接吃 `Document`：`BookSpec::layout_document(&Document, &LayoutOptions)`（见「与引擎的关系」）。
 
+**源文本位置**：`guji_engine::parse_with_spans(&str) -> Result<(Document, DocumentSpans), ParseError>`
+另外返回与 `Document` 平行的位置表（`parse` 只是丢掉它，`Document` / `Inline` 本身不变）：
+
+| 结构 | 字段 | 含义 |
+| --- | --- | --- |
+| `Span { start, end }` | UTF-8 字节区间 `[start, end)` | 相对传入的原文（含 BOM、`\r\n` 原样计数）；`contains(offset)` 判断光标是否落在里面 |
+| `DocumentSpans` | `blocks[i]` ↔ `doc.blocks[i]` | 每块一项 |
+| `BlockSpans` | `span`、`chars`、`inlines` | 整块；篇名的每个字；段落 / 落款里 `inlines[j]` ↔ 第 j 个行内节点 |
+| `InlineSpans` | `span`、`chars`、`revised` | 整个节点（含括号）；主文字的每个字（正文字、夹注小字、批语、锚名；改字取原字一侧）；改字一侧的每个字 |
+
+段内换行接排后，每个字的区间仍指回它所在的那一行；转义字（`\}`）的区间连同反斜杠；批语首尾空白去掉后再记。
+
 ---
 
 ## 二、侧车配置 `*.tenglu.json`
@@ -186,6 +198,16 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 
 显示列表里的颜色是语义色 `Color::{Ink, Vermilion, Muted}`，色值由渲染器决定。
 
+**字格 → 源文本（SourceMap）**：`BookSpec::place_spanned(&doc, Some(&spans), &options)` 与 `place_document` 排出同样的页，
+另外填 `DocumentLayout::source_map: Vec<GlyphSpot>`（`place_document` 留空）。`GlyphSpot { page, bounds, span }`：
+`bounds` 是版框坐标的字格（右上原点、x 向左，`x..x+width` 是字格从右缘到左缘，与 `Glyph::origin` / `size` 一致），
+`span` 是这个字在源文本里的区间。覆盖正文字与现代标点、双行夹注小字、校改（显痕本的原字与旁注改字、增补小字、
+被删的原字；净本只有改后字）、侧批 / 眉批 / 脚注的每个小字；句读模式下变成圈点的标点、白文本里删掉的标点不占字格。
+映射是排版时与显示列表并行记下的，推出（避头）、跨列、跨叶都跟着走；`DisplayList` 仍只管画。查询：
+
+- `DocumentLayout::spot_at(page, Point)`：点命中的字格，重叠时取面积最小的（夹注、旁注小字优先）。
+- `DocumentLayout::spot_for_offset(offset)`：光标字节偏移对应的字格；落在标记、句读标点或不排的字上时退到前面最近的字，再不行取第一个字。
+
 **印章**（阶段 4）：侧车 `overlays` 只提供参数；引擎以 [`StampSpec`] / [`Item::Stamp`] 落到对应叶。
 `BookSpec::place_overlays(&mut DocumentLayout, &[StampSpec], preset)` 按 `visible_in` 过滤预设，
 纸面锚点用版框比例算中心，语义锚点取 `DocumentLayout::anchors` 再加 `dx_em` / `dy_em`（缺锚报错）。
@@ -198,13 +220,25 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 
 | 操作 | 落在哪 | 规则 |
 | --- | --- | --- |
-| 左侧编辑源文本 | 文字流 | 每次改动重新 `parse` + `place_document` + `place_overlays`；写坏（解析错误、缺语义锚点）时状态栏报行号 / 印章 id，右侧保留上一版 |
+| 左侧编辑源文本 | 文字流 | 每次改动重新 `parse_with_spans` + `place_spanned` + `place_overlays`；写坏（解析错误、缺语义锚点）时状态栏报行号 / 印章 id，右侧保留上一版 |
 | 预设切换 | `presets` | 古籍批校本（judou + marked + 全部批注 + 盖章）/ 现代整理本（normal + revised + 只留脚注 + 不盖章；无框无界行无版心的单页）/ 影刻白文本（none + revised + 不画批注 + 盖 `visible_in` 含 `baiwen` 的章） |
 | 翻叶 | — | 上一叶 / 下一叶，夹在已排叶数内；重排后叶数变少会自动收回 |
 | 印匣落印 | `overlays` | 印匣选一方印，点纸面即落下：纸面锚点（当前叶、版框比例）、`visible_in` 为当前预设；盖一次就收回印匣 |
 | 点选 / 拖拽 | `overlays[].anchor` | 点中印章即选中（朱色虚线框）；按住拖动平移。锚点类型不变：纸面锚点改比例，语义锚点改 `dx_em / dy_em`，落款章仍跟着落款走 |
 | 缩放 / 倾角 / 撤印 | `size_em`、`rotation_deg` | 每次 ×1.1 或 ÷1.1、宽高同比，夹在 0.6–6 em；每次 ±2°，夹在 ±30°；撤印删掉选中的章 |
 | 导出 SVG | — | 三个预设各排一遍，写 `xinjing-{annotated,modern,baiwen}-leaf-N.svg` 与 `xinjing.overlays.json`（`{"tenglu":1,"overlays":[…]}`，能被 `parse_overlays` 原样读回）到 `~/Documents/Tenglu/`；命令行同路径：`cargo run -p nsh-app-app --example export_sample -- <目录>` |
+
+**左文右纸双向定位**：左侧是 NSH 0.5.1 的 `Editor`（`component_ref::<Editor>()` 拿 `EditorApi`），
+`Workspace` 用 `parse_with_spans` + `place_spanned` 排版，持有编辑器光标 `(行, UTF-16 列)`：
+
+| 方向 | 触发 | 规则 |
+| --- | --- | --- |
+| 右 → 左 | 点纸面 | 印章优先：印匣选着印就落印、点中印章就选中 / 拖拽；否则 `spot_at(当前叶, 点)` 命中字就把光标设到它的 `span.start`，画面层 `set_selections([caret])` + `scroll_to_line` + `focus()` |
+| 左 → 右 | `Editor` 的 `onSelectionChange` | 取主选区（最后一个）的 `head` 换成字节偏移，`spot_for_offset` 找字格；不在当前叶就翻过去；纸面在字下面画淡琥珀半透明底框；编辑后按同一光标位置重新定位 |
+
+编辑器的位置是「行（从 0 起）+ 行内 UTF-16 码元数」，引擎是 UTF-8 字节偏移：`model::offset_to_position` /
+`model::position_to_offset` 互换（越界夹到行尾 / 文末，落在字中间向前取整）。源文本写坏时右侧保留上一版，
+但旧版面的区间对不上新文本，定位暂停（状态栏照常报错）。工具栏下方的定位栏写着「定位：第 N 叶 · 「字」 · 源文本第 L 行」。
 
 Canvas 上的印章素材以 `data:image/svg+xml` URI 交给 `Painter::draw_image`，按中心平移、旋转、`global_alpha`、
 `Composite::Multiply` 绘制，与 SVG 写出器的 `<g data-stamp>` 一致。

@@ -7,14 +7,23 @@
 //! 坐标：与引擎一致，原点在版框外缘右上角、x 向左增长；纸面上另有
 //! [`PAPER_MARGINS`] 的天头地脚与左右留白，换算由 [`Workspace::to_page`] /
 //! [`Workspace::to_paper`] 负责。
+//!
+//! 左文右纸双向定位：引擎排版时给每个字记下源文本字节区间（`DocumentLayout::source_map`）。
+//! - **右 → 左**：[`Workspace::click`] 点中纸面上的字，返回它在源文本里的 `(行, 列)`，
+//!   画面层据此把编辑器光标挪过去、滚到那一行并聚焦。
+//! - **左 → 右**：编辑器光标一动就调 [`Workspace::set_caret`]，按光标的字节偏移找字格；
+//!   字不在当前叶就翻过去，纸面用淡琥珀底框标出它（[`Workspace::highlight`]）。
+//!
+//! 编辑器（NSH `Editor`）的位置是「行（从 0 起）+ 行内 UTF-16 码元数」，引擎的是 UTF-8 字节偏移，
+//! 换算见 [`offset_to_position`] / [`position_to_offset`]。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use guji_engine::{
-    BanxinSpec, BookSpec, Document, DocumentLayout, FrameStyle, LayoutOptions, NoteOptions,
-    PageSpec, Point, PunctMode, RevisionMode, RulingKind, RulingSpec, StampAnchor, StampBlend,
-    StampSpec, parse,
+    BanxinSpec, BookSpec, DocumentLayout, FrameStyle, GlyphSpot, LayoutOptions, NoteOptions,
+    PageSpec, Point, PunctMode, RevisionMode, RulingKind, RulingSpec, Span, StampAnchor,
+    StampBlend, StampSpec, parse_with_spans,
 };
 use guji_svg::{Margins, SvgOptions, parse_overlays, render_pages};
 
@@ -193,6 +202,10 @@ pub struct Workspace {
     layout: DocumentLayout,
     error: Option<String>,
     placed: usize,
+    /// 编辑器光标（行, UTF-16 列）；每次按当前源文本换成字节偏移
+    caret: Option<(u32, u32)>,
+    /// 源文本写坏、右侧还是上一版时为真：旧版面的区间对不上新文本，不做定位
+    map_stale: bool,
 }
 
 impl Workspace {
@@ -215,13 +228,11 @@ impl Workspace {
             leaf: 0,
             selected: None,
             armed: None,
-            layout: DocumentLayout {
-                pages: Vec::new(),
-                anchors: Vec::new(),
-                notes: Vec::new(),
-            },
+            layout: DocumentLayout::default(),
             error: None,
             placed: 0,
+            caret: None,
+            map_stale: false,
         };
         ws.relayout();
         ws
@@ -264,7 +275,56 @@ impl Workspace {
         if self.source != source {
             self.source = source.to_owned();
             self.relayout();
+            self.follow_caret();
         }
+    }
+
+    /// 编辑器光标所在的源文本字节偏移。
+    pub fn cursor(&self) -> Option<usize> {
+        let (line, column) = self.caret?;
+        Some(position_to_offset(&self.source, line, column))
+    }
+
+    /// 左 → 右：编辑器光标移到 `(line, column)`（UTF-16 列）。对应的字不在当前叶就翻过去。
+    pub fn set_caret(&mut self, line: u32, column: u32) {
+        self.caret = Some((line, column));
+        self.follow_caret();
+    }
+
+    fn follow_caret(&mut self) {
+        if let Some(page) = self.caret_spot().map(|s| s.page) {
+            self.leaf = page.min(self.leaves() - 1);
+        }
+    }
+
+    /// 光标对应的字格（不论在哪一叶）。
+    pub fn caret_spot(&self) -> Option<&GlyphSpot> {
+        if self.map_stale {
+            return None;
+        }
+        self.layout.spot_for_offset(self.cursor()?)
+    }
+
+    /// 纸面要高亮的字格：光标对应的字，且在当前叶上。
+    pub fn highlight(&self) -> Option<&GlyphSpot> {
+        self.caret_spot().filter(|s| s.page == self.leaf)
+    }
+
+    /// 右 → 左：纸面点击。印章优先（选中、拖拽、印匣落印照旧）；否则点中字就把光标
+    /// 挪到它在源文本里的起点，返回 `(行, UTF-16 列)` 与字节区间，供编辑器跳转。
+    pub fn click(&mut self, at: Point) -> Option<(u32, u32, Span)> {
+        if self.preset.shows_stamps() && (self.armed.is_some() || self.stamp_at(at).is_some()) {
+            self.press(at);
+            return None;
+        }
+        self.selected = None;
+        if self.map_stale {
+            return None;
+        }
+        let span = self.layout.spot_at(self.leaf, at)?.span;
+        let (line, column) = offset_to_position(&self.source, span.start);
+        self.caret = Some((line, column));
+        Some((line, column, span))
     }
 
     pub fn set_preset(&mut self, preset: Preset) {
@@ -448,15 +508,18 @@ impl Workspace {
     }
 
     fn relayout(&mut self) {
-        let doc: Document = match parse(&self.source) {
-            Ok(doc) => doc,
+        let (doc, spans) = match parse_with_spans(&self.source) {
+            Ok(parsed) => parsed,
             Err(e) => {
                 self.error = Some(format!("第 {} 行：{}", e.line, e.message));
+                // 右侧保留上一版的画面，但它的源文本区间已对不上新文本，定位先停掉
+                self.map_stale = true;
                 return;
             }
         };
         let book = self.preset.book();
-        let mut layout = book.place_document(&doc, &self.preset.options());
+        self.map_stale = false;
+        let mut layout = book.place_spanned(&doc, Some(&spans), &self.preset.options());
         if self.preset.shows_stamps()
             && let Err(e) = book.place_overlays(&mut layout, &self.stamps, Some(self.preset.key()))
         {
@@ -510,6 +573,44 @@ impl Workspace {
 
 /// 把印章写回侧车 `overlays` 的 JSON（`{"tenglu":1,"overlays":[…]}`），
 /// 能被 `guji_svg::parse_overlays` 原样读回。
+/// UTF-8 字节偏移 → 编辑器位置 `(行, 行内 UTF-16 码元数)`。偏移越界或落在字中间时向前取整。
+pub fn offset_to_position(source: &str, offset: usize) -> (u32, u32) {
+    let mut offset = offset.min(source.len());
+    while !source.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let before = &source[..offset];
+    let line = before.matches('\n').count();
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let column: usize = source[line_start..offset]
+        .chars()
+        .map(char::len_utf16)
+        .sum();
+    (line as u32, column as u32)
+}
+
+/// 编辑器位置 `(行, UTF-16 列)` → UTF-8 字节偏移。行、列越界时夹到行尾 / 文末。
+pub fn position_to_offset(source: &str, line: u32, column: u32) -> usize {
+    let mut start = 0;
+    for _ in 0..line {
+        match source[start..].find('\n') {
+            Some(i) => start += i + 1,
+            None => return source.len(),
+        }
+    }
+    let end = source[start..]
+        .find('\n')
+        .map_or(source.len(), |i| start + i);
+    let mut units = 0u32;
+    for (i, ch) in source[start..end].char_indices() {
+        if units >= column {
+            return start + i;
+        }
+        units += ch.len_utf16() as u32;
+    }
+    end
+}
+
 pub fn overlays_json(stamps: &[StampSpec]) -> String {
     let mut out = String::from("{\n  \"tenglu\": 1,\n  \"overlays\": [");
     for (i, s) in stamps.iter().enumerate() {
@@ -884,5 +985,157 @@ mod tests {
         assert!(uri.starts_with("data:image/svg+xml,%3Csvg%20fill"));
         assert!(uri.contains("%23c0392b"));
         assert!(!uri.contains('<') && !uri.contains('#') && !uri.contains('"'));
+    }
+
+    // ———————————————————————— 左文右纸双向定位 ————————————————————————
+
+    fn spot_text<'a>(ws: &'a Workspace, spot: &GlyphSpot) -> &'a str {
+        &ws.source()[spot.span.start..spot.span.end]
+    }
+
+    fn position_of(ws: &Workspace, needle: &str, last: bool) -> (u32, u32) {
+        let at = if last {
+            ws.source().rfind(needle)
+        } else {
+            ws.source().find(needle)
+        };
+        offset_to_position(ws.source(), at.unwrap())
+    }
+
+    #[test]
+    fn offsets_and_editor_positions_round_trip_in_utf16() {
+        let src = "甲乙\n𠀀丙a\n";
+        assert_eq!(offset_to_position(src, 0), (0, 0));
+        assert_eq!(offset_to_position(src, 3), (0, 1));
+        assert_eq!(offset_to_position(src, 7), (1, 0));
+        // 𠀀 是 4 字节、2 个 UTF-16 码元
+        assert_eq!(offset_to_position(src, 11), (1, 2));
+        assert_eq!(offset_to_position(src, 12), (1, 2), "字中间向前取整");
+        for offset in [0, 3, 6, 7, 11, 14, 15, src.len()] {
+            let (line, column) = offset_to_position(src, offset);
+            assert_eq!(position_to_offset(src, line, column), offset);
+        }
+        assert_eq!(position_to_offset(src, 0, 99), 6, "列越界夹到行尾");
+        assert_eq!(position_to_offset(src, 9, 0), src.len(), "行越界夹到文末");
+    }
+
+    #[test]
+    fn caret_on_a_char_highlights_its_cell() {
+        let mut ws = Workspace::sample();
+        assert!(ws.highlight().is_none());
+        let (line, column) = position_of(&ws, "觀自在", false);
+        ws.set_caret(line, column);
+        let spot = *ws.highlight().expect("光标所在的字要高亮");
+        assert_eq!(spot_text(&ws, &spot), "觀");
+        assert_eq!((ws.leaf(), spot.page), (0, 0));
+        // 光标停在夹注小字上：高亮小字格
+        let (line, column) = position_of(&ws, "即觀世音", false);
+        ws.set_caret(line, column);
+        let small = *ws.highlight().unwrap();
+        assert_eq!(spot_text(&ws, &small), "即");
+        assert!(small.bounds.width < FONT);
+    }
+
+    #[test]
+    fn caret_on_a_later_leaf_turns_the_page() {
+        let mut ws = Workspace::sample();
+        let (line, column) = position_of(&ws, "揭", true);
+        ws.set_caret(line, column);
+        assert_eq!(ws.leaf(), 1, "字在第 2 叶就翻过去");
+        let spot = *ws.highlight().unwrap();
+        assert_eq!(spot_text(&ws, &spot), "揭");
+        ws.prev_leaf();
+        assert!(ws.highlight().is_none(), "翻离那一叶就不画高亮");
+        // 光标回到首叶的字：自动翻回
+        ws.set_caret(position_of(&ws, "舍利子", false).0, 0);
+        assert_eq!(ws.leaf(), 0);
+    }
+
+    #[test]
+    fn editing_keeps_the_caret_following_the_text() {
+        let mut ws = Workspace::sample();
+        let (line, column) = position_of(&ws, "觀自在", false);
+        ws.set_caret(line, column);
+        // 在光标所在行前面插一段很长的文字：同一光标位置换成别的字，照样能定位
+        let longer = ws
+            .source()
+            .replacen("# 般若", &format!("{}\n\n# 般若", "天".repeat(300)), 1);
+        ws.set_source(&longer);
+        let spot = *ws.highlight().expect("编辑后照样定位");
+        assert_eq!(ws.leaf(), spot.page);
+        // 写坏源文本：右侧保留上一版，但不再拿旧区间定位
+        ws.set_source("{{");
+        assert!(ws.error().is_some());
+        assert!(ws.highlight().is_none());
+        let first = ws.layout().source_map[0];
+        let center = Point {
+            x: first.bounds.x + 1.0,
+            y: first.bounds.y + 1.0,
+        };
+        assert!(ws.click(center).is_none());
+    }
+
+    #[test]
+    fn clicking_a_char_moves_the_editor_caret_to_it() {
+        let mut ws = Workspace::sample();
+        let target = *ws
+            .layout()
+            .source_map
+            .iter()
+            .find(|s| ws.source()[s.span.start..s.span.end] == *"照")
+            .unwrap();
+        let center = Point {
+            x: target.bounds.x + target.bounds.width / 2.0,
+            y: target.bounds.y + target.bounds.height / 2.0,
+        };
+        let (line, column, span) = ws.click(center).expect("点中字");
+        assert_eq!(span, target.span);
+        assert_eq!((line, column), offset_to_position(ws.source(), span.start));
+        assert_eq!(ws.cursor(), Some(span.start));
+        assert_eq!(ws.highlight().map(|s| s.span), Some(span));
+        // 点空白处：不动光标
+        assert!(
+            ws.click(Point {
+                x: -500.0,
+                y: -500.0
+            })
+            .is_none()
+        );
+        assert_eq!(ws.cursor(), Some(span.start));
+    }
+
+    #[test]
+    fn clicking_a_char_on_the_second_leaf_maps_to_its_line() {
+        let mut ws = Workspace::sample();
+        ws.set_preset(Preset::Modern);
+        ws.next_leaf();
+        let target = *ws.layout().source_map.iter().find(|s| s.page == 1).unwrap();
+        let center = Point {
+            x: target.bounds.x + target.bounds.width / 2.0,
+            y: target.bounds.y + target.bounds.height / 2.0,
+        };
+        let (line, _, span) = ws.click(center).unwrap();
+        assert_eq!(span, target.span);
+        let expected = ws.source()[..span.start].matches('\n').count() as u32;
+        assert_eq!(line, expected);
+    }
+
+    #[test]
+    fn stamps_win_over_text_when_clicking() {
+        let mut ws = Workspace::sample();
+        let id = ws.stamps()[0].id.clone();
+        let at = center_of(&ws, &id);
+        assert!(ws.click(at).is_none(), "点在印上是选印，不是定位");
+        assert_eq!(ws.selected().map(|s| s.id.clone()), Some(id));
+        // 印匣选着印：点纸面是落印
+        let before = ws.stamps().len();
+        ws.arm(0);
+        let glyph = ws.layout().source_map[5];
+        let at = Point {
+            x: glyph.bounds.x + 1.0,
+            y: glyph.bounds.y + 1.0,
+        };
+        assert!(ws.click(at).is_none());
+        assert_eq!(ws.stamps().len(), before + 1);
     }
 }

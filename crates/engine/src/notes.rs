@@ -14,7 +14,7 @@
 
 use crate::grid::judou_mark;
 use crate::punct::vertical_form;
-use crate::{Color, Glyph, Item, Point};
+use crate::{Color, Glyph, Item, Point, Rect};
 use std::collections::BTreeMap;
 
 const EPS: f32 = 1e-4;
@@ -101,6 +101,25 @@ impl NoteOptions {
 /// 批注里的一个小字与其句读（`Some(true)` 读、`Some(false)` 句）。
 pub(crate) type NoteChar = (char, Option<bool>);
 
+/// 排出来的一个批注小字：`at` 是列号（侧批）或页号（眉批 / 脚注），`rect` 是字格，
+/// `note` / `ch` 是第几条批注的第几个字。引擎据此给批注字记源文本位置。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct NoteTrace {
+    pub at: usize,
+    pub rect: Rect,
+    pub note: usize,
+    pub ch: usize,
+}
+
+fn cell(origin: Point, size: f32) -> Rect {
+    Rect {
+        x: origin.x,
+        y: origin.y,
+        width: size,
+        height: size,
+    }
+}
+
 fn pt(x: f32, y: f32) -> Point {
     Point { x, y }
 }
@@ -152,10 +171,11 @@ pub(crate) fn place_side(
     style: &NoteStyle,
     gap: f32,
     cap: f32,
+    trace: &mut Vec<NoteTrace>,
 ) -> Vec<(usize, Item)> {
     let s = style.size;
     let mut out = Vec::new();
-    for note in notes {
+    for (index, note) in notes.iter().enumerate() {
         let (mut col, mut y) = (note.col, note.y);
         let mut rest = &note.chars[..];
         // 极端情况下每列都被占满，也要有出口
@@ -182,8 +202,15 @@ pub(crate) fn place_side(
                     (y, n.min(rest.len()))
                 }
             };
+            let done = note.chars.len() - rest.len();
             for (k, c) in rest[..n].iter().enumerate() {
                 let origin = pt(gap - s / 2.0, start + k as f32 * s);
+                trace.push(NoteTrace {
+                    at: col,
+                    rect: cell(origin, s),
+                    note: index,
+                    ch: done + k,
+                });
                 let mut items = Vec::new();
                 push_glyph(&mut items, c, origin, s, style.color);
                 out.extend(items.into_iter().map(|i| (col, i)));
@@ -262,6 +289,7 @@ pub(crate) fn place_margin(
     area: (f32, f32),
     style: &NoteStyle,
     font: f32,
+    trace: &mut Vec<NoteTrace>,
 ) -> Vec<(usize, Item)> {
     let s = style.size * font;
     let pitch = LINE_PITCH * s;
@@ -272,7 +300,7 @@ pub(crate) fn place_margin(
     // 每页每半叶已用到的最左 x
     let mut used: BTreeMap<(usize, i64), f32> = BTreeMap::new();
     let mut out = Vec::new();
-    for note in notes {
+    for (index, note) in notes.iter().enumerate() {
         let n = note.chars.len();
         if n == 0 {
             continue;
@@ -291,9 +319,17 @@ pub(crate) fn place_margin(
             right = right.max(edge + (pitch - s).max(0.3 * s));
         }
         right = right.min(hi - width).max(lo);
+        let mut ch = 0;
         for (j, column) in columns.iter().enumerate() {
             for (i, c) in column.iter().enumerate() {
                 let origin = pt(right + j as f32 * pitch, top + i as f32 * s);
+                trace.push(NoteTrace {
+                    at: note.page,
+                    rect: cell(origin, s),
+                    note: index,
+                    ch,
+                });
+                ch += 1;
                 let mut items = Vec::new();
                 push_glyph(&mut items, c, origin, s, style.color);
                 out.extend(items.into_iter().map(|it| (note.page, it)));
@@ -382,7 +418,7 @@ mod tests {
             y: 0.0,
             chars: chars("一二三四五六七八九十甲乙"),
         }];
-        let out = place_side(&notes, &mut occ, &style, -0.1, 4.0);
+        let out = place_side(&notes, &mut occ, &style, -0.1, 4.0, &mut Vec::new());
         let glyphs: Vec<(usize, &Glyph)> = out
             .iter()
             .filter_map(|(c, i)| match i {
@@ -417,7 +453,7 @@ mod tests {
                 chars: chars("甲乙"),
             },
         ];
-        let out = place_margin(&notes, (-30.0, -4.0), &style, 10.0);
+        let out = place_margin(&notes, (-30.0, -4.0), &style, 10.0, &mut Vec::new());
         for (_, item) in &out {
             if let Item::Glyph(g) = item {
                 assert!(g.origin.y >= -30.0 - 1e-4 && g.origin.y + g.size <= -4.0 + 1e-4);

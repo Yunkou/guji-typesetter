@@ -1,6 +1,9 @@
 //! 誊录（Tenglu）· 应用外壳：左文右纸。
 //!
-//! - **左侧**：源文本编辑器（现代文本 + 轻量标记），每次改动立即交给引擎重排。
+//! - **左侧**：源文本编辑器（NSH `Editor`：现代文本 + 轻量标记），每次改动立即交给引擎重排。
+//! - **双向定位**：点纸面上的字，编辑器光标跳到它在源文本里的位置并滚到那一行；
+//!   编辑器光标一动，纸面翻到对应的叶、用淡琥珀底框标出那个字（规则在 [`model::Workspace::click`] /
+//!   [`model::Workspace::set_caret`]）。
 //! - **右侧**：整叶古籍预览（乌丝栏、版心、句读、夹注、改字、侧批 / 眉批 / 脚注、印章），
 //!   文字流只读；印章这类空间元素直接在纸面上点选、落印、拖拽、缩放、调倾角。
 //! - **工具栏**：预设一键切换（古籍批校本 / 现代整理本 / 影刻白文本）、翻叶、导出。
@@ -15,7 +18,7 @@ use std::rc::Rc;
 
 use guji_engine::{Color, DisplayList, Item, StampBlend};
 use model::{Preset, ROTATE_STEP_DEG, SAMPLE_SOURCE, SCALE_STEP, STAMP_BOX, Workspace};
-use nsh_base::{input, theme};
+use nsh_base::{Editor, EditorApi, EditorPosition, EditorSelection, editor, theme};
 use nsh_core::canvas::{CanvasTextBaseline, Composite};
 use nsh_core::element::FontAsset;
 use nsh_core::geometry::{bounds, point, size};
@@ -31,6 +34,9 @@ const VERMILION: u32 = 0xc0392b;
 const MUTED: u32 = 0x8a8178;
 const INK: u32 = 0x1b1612;
 const PAPER: u32 = 0xf3e9d2;
+/// 双向定位的高亮底框：淡琥珀，半透明，压在字下面。
+const AMBER: u32 = 0xf0b429;
+const HIGHLIGHT_ALPHA: f32 = 0.35;
 
 /// The app's UI set (`nsh.json` `"rust"`): what a TSX entry may import from
 /// `app/native` (`README.md`, "Adding a TSX entry").
@@ -136,32 +142,60 @@ pub fn App() -> impl IntoElement {
         )
         .child(chip("撤印".into(), false).on_press(move || ws.update(|w| w.remove_selected())));
 
-    let editor = input()
-        .test_id("source")
-        .multiline(true)
-        .auto_correct(false)
-        .default_value(SAMPLE_SOURCE.to_owned())
+    // 左侧源文本：NSH Editor。`component_ref` 拿到它的 API，右 → 左时挪光标、滚动、聚焦
+    let ed = component_ref::<Editor>();
+    let editor_el = editor()
+        .component_ref(&ed)
+        .default_value(SAMPLE_SOURCE)
         .font_family(SERIF.family)
-        .text_size(px(14.0))
+        .font_size(Points(14.0))
+        .line_height(Points(22.0))
+        .soft_wrap(true)
+        .folding(false)
+        .auto_close(false)
+        .auto_indent(false)
+        .indent_guides(false)
+        .accessibility_label("源文本")
+        .on_change(move |written: &SharedString| ws.update(|w| w.set_source(written)))
+        // 左 → 右：主光标（最后一个选区的 head）一动就定位
+        .on_selection_change(move |selections: &Vec<EditorSelection>| {
+            if let Some(sel) = selections.last() {
+                ws.update(|w| w.set_caret(sel.head.line, sel.head.column));
+            }
+        })
+        .size_full();
+    let editor_box = view()
+        .test_id("source")
         .w(px(380.0))
         .h(px(paper_h * SCALE))
-        .p_2()
         .border_1()
         .border_color(move || theme().border)
         .rounded(px(4.0))
-        .on_change(move |written: &str| ws.update(|w| w.set_source(written)));
+        .overflow_hidden()
+        .child(editor_el);
 
     let paper = {
         let uris = uris.clone();
         canvas(move || ws.with(|w| paint(w, &uris)))
             .w(px(paper_w * SCALE))
             .h(px(paper_h * SCALE))
+            .test_id("paper")
             .on_press(move |e: &PressEvent| {
                 let (x, y) = (e.position.x.0 / SCALE, e.position.y.0 / SCALE);
+                let mut jump = None;
                 ws.update(|w| {
                     let at = w.to_page(x, y);
-                    w.press(at);
+                    jump = w.click(at);
                 });
+                // 右 → 左：点中字就把编辑器光标挪到它的起点、滚到那一行并聚焦
+                if let Some((line, column, _)) = jump
+                    && let Some(api) = ed.api::<EditorApi>()
+                {
+                    let at = EditorPosition::new(line, column);
+                    api.set_selections(vec![EditorSelection::caret(at)]);
+                    api.scroll_to_line(line);
+                    api.focus();
+                }
             })
             // 鼠标按住移动 = 拖章：第一下命中印章才算开始
             .on_mouse_move(move |e: &MouseEvent| {
@@ -214,14 +248,36 @@ pub fn App() -> impl IntoElement {
             .text_color(move || theme().muted_foreground),
         )
         .child(
+            text(move || ws.with(locate_line))
+                .text_size(px(11.0))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(
             view()
                 .flex_row()
                 .flex_wrap()
                 .gap_4()
                 .items_start()
-                .child(editor)
+                .child(editor_box)
                 .child(paper),
         )
+}
+
+/// 定位栏：光标对应的字在第几叶、源文本第几行；没有光标时给出提示。
+pub fn locate_line(w: &Workspace) -> String {
+    let (Some(spot), Some(cursor)) = (w.caret_spot(), w.cursor()) else {
+        return "定位：点纸面上的字，或在左侧移动光标".to_owned();
+    };
+    // 源文本写坏时版面是上一版，区间可能对不上当前文本：取不到就不报字
+    let Some(ch) = w.source().get(spot.span.start..spot.span.end) else {
+        return "定位：源文本有误，暂停定位".to_owned();
+    };
+    let ch = ch.chars().last().unwrap_or(' ');
+    let line = model::offset_to_position(w.source(), cursor).0 + 1;
+    format!(
+        "定位：第 {} 叶 · 「{ch}」 · 源文本第 {line} 行",
+        spot.page + 1
+    )
 }
 
 /// 状态栏：错误优先；否则叶数、印章数与当前操作提示。
@@ -282,6 +338,22 @@ fn paint(w: &Workspace, uris: &BTreeMap<String, String>) -> Painter {
     let Some(page) = w.layout().pages.get(w.leaf()) else {
         return painter;
     };
+    // 双向定位的高亮底框画在字下面
+    if let Some(spot) = w.highlight() {
+        let r = spot.bounds;
+        // 字格右上角在版框坐标里是 (x, y)、向左延伸；纸面上取左上角
+        let (x, y) = w.to_paper(guji_engine::Point {
+            x: r.x + r.width,
+            y: r.y,
+        });
+        let pad = 1.5;
+        painter = painter
+            .save()
+            .global_alpha(HIGHLIGHT_ALPHA)
+            .fill_color(rgb(AMBER))
+            .fill_rect(x - pad, y - pad, r.width + 2.0 * pad, r.height + 2.0 * pad)
+            .restore();
+    }
     painter = paint_page(painter, w, page, uris);
 
     // 选中的印章：朱色虚线框
@@ -411,5 +483,14 @@ mod tests {
         assert!(status_line(&w).ends_with("点纸面盖「引首章」"));
         w.set_source("{{");
         assert!(status_line(&w).starts_with("源文本有误"));
+    }
+
+    #[test]
+    fn locate_line_names_the_leaf_char_and_source_line() {
+        let mut w = Workspace::sample();
+        assert_eq!(locate_line(&w), "定位：点纸面上的字，或在左侧移动光标");
+        // 第 9 行（从 0 起第 8 行）开头是「觀」
+        w.set_caret(8, 0);
+        assert_eq!(locate_line(&w), "定位：第 1 叶 · 「觀」 · 源文本第 9 行");
     }
 }

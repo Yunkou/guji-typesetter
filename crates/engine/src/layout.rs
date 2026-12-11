@@ -27,9 +27,9 @@
 
 use crate::book::BookSpec;
 use crate::grid::judou_mark;
-use crate::notes::{self, INNER_GAP, MarginNote, NoteChar, NoteOptions, SideNote};
+use crate::notes::{self, INNER_GAP, MarginNote, NoteChar, NoteOptions, NoteTrace, SideNote};
 use crate::punct::{self, Class, PunctMode, PunctShape, classify, punct_shape};
-use crate::source::{Block, Document, Inline, NoteKind};
+use crate::source::{Block, Document, DocumentSpans, Inline, InlineSpans, NoteKind, Span};
 use crate::{Color, DisplayList, Glyph, Item, Mark, Point, Polygon, Rect, Stroke};
 
 const EPS: f32 = 1e-4;
@@ -124,12 +124,77 @@ pub struct NoteSpot {
     pub targets: Vec<(usize, Rect)>,
 }
 
-/// 文档排版结果：每页显示列表 + 尚未绘制的锚点 / 批注位置。
+/// 一个排出来的字格与它在源文本里的字节区间（[`Span`]）：桌面端左文右纸双向定位用。
+///
+/// `bounds` 是版框坐标（右上原点、x 向左），`x..x+width` 是字格从右缘到左缘。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlyphSpot {
+    pub page: usize,
+    pub bounds: Rect,
+    pub span: Span,
+}
+
+impl GlyphSpot {
+    /// 点 `at`（版框坐标）是否落在字格里。
+    pub fn contains(&self, at: Point) -> bool {
+        let r = self.bounds;
+        at.x >= r.x - EPS
+            && at.x <= r.x + r.width + EPS
+            && at.y >= r.y - EPS
+            && at.y <= r.y + r.height + EPS
+    }
+}
+
+/// 文档排版结果：每页显示列表 + 尚未绘制的锚点 / 批注位置 + 字格到源文本的映射。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DocumentLayout {
     pub pages: Vec<DisplayList>,
     pub anchors: Vec<AnchorSpot>,
     pub notes: Vec<NoteSpot>,
+    /// 每个排出来的字（正文、夹注、校改原字与改字、增补、侧批 / 眉批 / 脚注）在源文本里的位置。
+    /// 只有 [`BookSpec::place_spanned`] 会填；`DisplayList` 仍只管画。
+    pub source_map: Vec<GlyphSpot>,
+}
+
+impl DocumentLayout {
+    /// 第 `page` 页上点 `at`（版框坐标）命中的字格；重叠时取面积最小的（小字优先）。
+    pub fn spot_at(&self, page: usize, at: Point) -> Option<&GlyphSpot> {
+        self.source_map
+            .iter()
+            .filter(|s| s.page == page && s.contains(at))
+            .min_by(|a, b| {
+                let area = |s: &GlyphSpot| s.bounds.width * s.bounds.height;
+                area(a).total_cmp(&area(b))
+            })
+    }
+
+    /// 源文本字节偏移 `offset`（光标位置）对应的字格：先找区间含它的字；
+    /// 落在标记、标点或不排的字上时退到它前面最近的字，再不行取第一个字。
+    pub fn spot_for_offset(&self, offset: usize) -> Option<&GlyphSpot> {
+        self.source_map
+            .iter()
+            .find(|s| s.span.contains(offset))
+            .or_else(|| {
+                self.source_map
+                    .iter()
+                    .filter(|s| s.span.end <= offset)
+                    .max_by_key(|s| s.span.end)
+            })
+            .or_else(|| self.source_map.iter().min_by_key(|s| s.span.start))
+    }
+}
+
+/// 批注文字 → 小字（含句读）与各字的源文本位置。
+type NoteCharsFn<'a> = dyn Fn(&str, &[Span]) -> (Vec<NoteChar>, Vec<Option<Span>>) + 'a;
+
+/// 列内 em 坐标的字格。
+fn em_cell(x: f32, y: f32, size: f32) -> Rect {
+    Rect {
+        x,
+        y,
+        width: size,
+        height: size,
+    }
 }
 
 /// 一个占位的正文单元（字或现代标点），列内坐标、相对单元顶边。
@@ -142,6 +207,8 @@ struct Unit {
     is_punct: bool,
     /// 正文字（非标点）的序号，批注据此找锚字
     glyph_id: Option<usize>,
+    /// 单元里各字（本字、校改旁注小字）的字格与源文本位置，相对单元顶边
+    spots: Vec<(Rect, Span)>,
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +216,7 @@ struct Small {
     ch: char,
     /// 句读：`Some(true)` 读、`Some(false)` 句
     mark: Option<bool>,
+    span: Option<Span>,
 }
 
 #[derive(Debug, Clone)]
@@ -157,11 +225,12 @@ enum Tok {
     Mark(bool),
     Jiazhu(Vec<Small>),
     /// 校改显痕的增补：不占格，画在插入点
-    Insert(Vec<Item>),
+    Insert(Vec<Item>, Vec<(Rect, Span)>),
     Note {
         kind: NoteKind,
         text: String,
         ids: std::ops::Range<usize>,
+        spans: Vec<Span>,
     },
     Anchor(String),
 }
@@ -180,43 +249,51 @@ struct Tokenizer {
 }
 
 impl Tokenizer {
-    fn text(&mut self, text: &str) -> Vec<Tok> {
+    fn text(&mut self, text: &str, spans: &[Span]) -> Vec<Tok> {
         let mut toks = Vec::new();
-        for ch in text.chars() {
-            self.push_char(&mut toks, ch, &Deco::None);
+        for (k, ch) in text.chars().enumerate() {
+            self.push_char(&mut toks, ch, &Deco::None, spans.get(k).copied(), &[]);
         }
         compress(&mut toks);
         toks
     }
 
-    fn inlines(&mut self, inlines: &[Inline]) -> Vec<Tok> {
+    fn inlines(&mut self, inlines: &[Inline], spans: Option<&[InlineSpans]>) -> Vec<Tok> {
         let mut toks = Vec::new();
-        for inline in inlines {
+        for (index, inline) in inlines.iter().enumerate() {
+            let sp = spans.and_then(|s| s.get(index));
+            let chars = sp.map_or(&[][..], |s| s.chars.as_slice());
+            let revised_spans = sp.map_or(&[][..], |s| s.revised.as_slice());
             match inline {
                 Inline::Text(text) => {
-                    for ch in text.chars() {
-                        self.push_char(&mut toks, ch, &Deco::None);
+                    for (k, ch) in text.chars().enumerate() {
+                        self.push_char(&mut toks, ch, &Deco::None, chars.get(k).copied(), &[]);
                     }
                 }
-                Inline::Jiazhu(text) => toks.push(Tok::Jiazhu(self.smalls(text))),
+                Inline::Jiazhu(text) => toks.push(Tok::Jiazhu(self.smalls(text, chars))),
                 Inline::Revision { original, revised } => match self.options.revision {
                     RevisionMode::Clean => {
-                        for ch in revised.chars() {
-                            self.push_char(&mut toks, ch, &Deco::None);
+                        for (k, ch) in revised.chars().enumerate() {
+                            let span = revised_spans.get(k).copied();
+                            self.push_char(&mut toks, ch, &Deco::None, span, &[]);
                         }
                     }
                     RevisionMode::Annotated if original.is_empty() => {
-                        toks.push(Tok::Insert(self.insertion(revised)));
+                        let (items, spots) = self.insertion(revised, revised_spans);
+                        toks.push(Tok::Insert(items, spots));
                     }
                     RevisionMode::Annotated if revised.is_empty() => {
-                        for ch in original.chars() {
-                            self.push_char(&mut toks, ch, &Deco::Deleted);
+                        for (k, ch) in original.chars().enumerate() {
+                            let span = chars.get(k).copied();
+                            self.push_char(&mut toks, ch, &Deco::Deleted, span, &[]);
                         }
                     }
                     RevisionMode::Annotated => {
                         for (k, ch) in original.chars().enumerate() {
                             let side = (k == 0).then_some(revised.as_str());
-                            self.push_char(&mut toks, ch, &Deco::Replaced(side));
+                            let side_spans = if k == 0 { revised_spans } else { &[] };
+                            let span = chars.get(k).copied();
+                            self.push_char(&mut toks, ch, &Deco::Replaced(side), span, side_spans);
                         }
                     }
                 },
@@ -226,6 +303,7 @@ impl Tokenizer {
                         kind: *kind,
                         text: text.clone(),
                         ids: end.saturating_sub(*span)..end,
+                        spans: chars.to_vec(),
                     });
                 }
                 Inline::Anchor(name) => toks.push(Tok::Anchor(name.clone())),
@@ -235,7 +313,14 @@ impl Tokenizer {
         toks
     }
 
-    fn push_char(&mut self, toks: &mut Vec<Tok>, ch: char, deco: &Deco) {
+    fn push_char(
+        &mut self,
+        toks: &mut Vec<Tok>,
+        ch: char,
+        deco: &Deco,
+        span: Option<Span>,
+        side_spans: &[Span],
+    ) {
         let class = classify(ch);
         match (self.options.punct, class) {
             (PunctMode::Judou, Class::Ju | Class::Dou) => toks.push(Tok::Mark(class == Class::Dou)),
@@ -252,7 +337,11 @@ impl Tokenizer {
                     pt(0.0, 0.0),
                     1.0,
                 ))];
-                self.decorate(&mut items, deco);
+                let mut spots: Vec<(Rect, Span)> = span
+                    .map(|s| (em_cell(0.0, 0.0, 1.0), s))
+                    .into_iter()
+                    .collect();
+                self.decorate(&mut items, &mut spots, deco, side_spans);
                 toks.push(Tok::Body(Unit {
                     items,
                     advance: 1.0,
@@ -260,12 +349,19 @@ impl Tokenizer {
                     shape: punct_shape(ch),
                     is_punct,
                     glyph_id,
+                    spots,
                 }));
             }
         }
     }
 
-    fn decorate(&self, items: &mut Vec<Item>, deco: &Deco) {
+    fn decorate(
+        &self,
+        items: &mut Vec<Item>,
+        spots: &mut Vec<(Rect, Span)>,
+        deco: &Deco,
+        side_spans: &[Span],
+    ) {
         match deco {
             Deco::None => {}
             Deco::Deleted => items.push(Item::Stroke(Stroke {
@@ -279,46 +375,64 @@ impl Tokenizer {
                 if let Some(side) = side {
                     let n = side.chars().count() as f32;
                     let top = ((1.0 - n * SIDE_SIZE) / 2.0).max(0.0);
-                    self.side_column(items, side, top);
+                    self.side_column(items, spots, side, top, side_spans);
                 }
             }
         }
     }
 
     /// 右界行上的朱色小字，自 `top` 向下。
-    fn side_column(&self, items: &mut Vec<Item>, text: &str, top: f32) {
+    fn side_column(
+        &self,
+        items: &mut Vec<Item>,
+        spots: &mut Vec<(Rect, Span)>,
+        text: &str,
+        top: f32,
+        spans: &[Span],
+    ) {
         for (k, ch) in text.chars().enumerate() {
+            let origin = pt(self.gap - SIDE_SIZE / 2.0, top + k as f32 * SIDE_SIZE);
             items.push(Item::Glyph(Glyph {
                 ch,
-                origin: pt(self.gap - SIDE_SIZE / 2.0, top + k as f32 * SIDE_SIZE),
+                origin,
                 size: SIDE_SIZE,
                 color: Color::Vermilion,
             }));
+            if let Some(&span) = spans.get(k) {
+                spots.push((em_cell(origin.x, origin.y, SIDE_SIZE), span));
+            }
         }
     }
 
     /// 增补：字缝处指向本列的朱色小三角 + 朱色小字。
-    fn insertion(&self, text: &str) -> Vec<Item> {
+    fn insertion(&self, text: &str, spans: &[Span]) -> (Vec<Item>, Vec<(Rect, Span)>) {
         let g = self.gap;
         let mut items = vec![Item::Polygon(Polygon {
             points: vec![pt(g - 0.1, -0.09), pt(g - 0.1, 0.09), pt(g + 0.12, 0.0)],
             fill: Some(Color::Vermilion),
             stroke: None,
         })];
-        self.side_column(&mut items, text, 0.1);
-        items
+        let mut spots = Vec::new();
+        self.side_column(&mut items, &mut spots, text, 0.1, spans);
+        (items, spots)
     }
 
-    fn smalls(&self, text: &str) -> Vec<Small> {
+    fn smalls(&self, text: &str, spans: &[Span]) -> Vec<Small> {
         let mut out: Vec<Small> = Vec::new();
-        for ch in text.chars() {
+        for (k, ch) in text.chars().enumerate() {
             let class = classify(ch);
+            let span = spans.get(k).copied();
             match (self.options.punct, class) {
                 (PunctMode::Normal, _) => out.push(Small {
                     ch: punct::vertical_form(ch),
                     mark: None,
+                    span,
                 }),
-                (_, Class::Text) => out.push(Small { ch, mark: None }),
+                (_, Class::Text) => out.push(Small {
+                    ch,
+                    mark: None,
+                    span,
+                }),
                 (PunctMode::Judou, Class::Ju | Class::Dou) => {
                     if let Some(last) = out.last_mut() {
                         last.mark = merge_mark(last.mark, class == Class::Dou);
@@ -346,7 +460,7 @@ fn compress(toks: &mut [Tok]) {
     for i in 0..toks.len() {
         let cur = match &toks[i] {
             Tok::Body(unit) => (unit.is_punct, unit.shape),
-            Tok::Jiazhu(_) | Tok::Insert(_) => {
+            Tok::Jiazhu(_) | Tok::Insert(..) => {
                 prev = None;
                 continue;
             }
@@ -385,14 +499,17 @@ struct Placer {
     indent: f32,
     used: bool,
     prev_punct: bool,
-    line: Vec<(usize, Unit)>,
+    /// 本列已放的单元：`(out 起点, spots 起点, 单元)`，推出时据此回退
+    line: Vec<(usize, usize, Unit)>,
     out: Vec<(usize, Item)>,
+    /// `(列号, 列内 em 字格, 源文本位置)`
+    spots: Vec<(usize, Rect, Span)>,
     glyphs: Vec<Option<(usize, f32)>>,
     last_glyph: Option<AnchorGlyph>,
     keys: usize,
     last_mark: Option<(usize, usize, bool)>,
     anchors: Vec<(String, usize, f32)>,
-    notes: Vec<(NoteKind, String, std::ops::Range<usize>)>,
+    notes: Vec<(NoteKind, String, std::ops::Range<usize>, Vec<Span>)>,
 }
 
 impl Placer {
@@ -406,6 +523,7 @@ impl Placer {
             prev_punct: false,
             line: Vec::new(),
             out: Vec::new(),
+            spots: Vec::new(),
             glyphs: Vec::new(),
             last_glyph: None,
             keys: 0,
@@ -448,9 +566,15 @@ impl Placer {
                 }
                 Tok::Mark(filled) => self.mark(*filled),
                 Tok::Jiazhu(smalls) => self.jiazhu(smalls),
-                Tok::Insert(items) => self.insert(items),
-                Tok::Note { kind, text, ids } => {
-                    self.notes.push((*kind, text.clone(), ids.clone()));
+                Tok::Insert(items, spots) => self.insert(items, spots),
+                Tok::Note {
+                    kind,
+                    text,
+                    ids,
+                    spans,
+                } => {
+                    self.notes
+                        .push((*kind, text.clone(), ids.clone(), spans.clone()));
                 }
                 Tok::Anchor(name) => self.anchors.push((name.clone(), self.col, self.y)),
             }
@@ -494,8 +618,13 @@ impl Placer {
     fn put(&mut self, unit: Unit, lead: f32) {
         let top = self.y + lead;
         let start = self.out.len();
+        let spot_start = self.spots.len();
         for item in &unit.items {
             self.out.push((self.col, transform(item, 1.0, 0.0, top)));
+        }
+        for &(r, span) in &unit.spots {
+            self.spots
+                .push((self.col, em_cell(r.x, r.y + top, r.width), span));
         }
         if let Some(id) = unit.glyph_id {
             if self.glyphs.len() <= id {
@@ -515,19 +644,20 @@ impl Placer {
         self.y = top + unit.advance;
         self.used = true;
         self.prev_punct = unit.is_punct;
-        self.line.push((start, unit));
+        self.line.push((start, spot_start, unit));
     }
 
     /// 推出：把本列末尾的「正文字 + 其后的标点」移到下一列。本列会变空时不推（挂边）。
     fn pull_back(&mut self) -> bool {
-        let Some(k) = self.line.iter().rposition(|(_, u)| !u.is_punct) else {
+        let Some(k) = self.line.iter().rposition(|(_, _, u)| !u.is_punct) else {
             return false;
         };
         if k == 0 {
             return false;
         }
         self.out.truncate(self.line[k].0);
-        let tail: Vec<Unit> = self.line.drain(k..).map(|(_, u)| u).collect();
+        self.spots.truncate(self.line[k].1);
+        let tail: Vec<Unit> = self.line.drain(k..).map(|(_, _, u)| u).collect();
         self.next_column();
         for unit in tail {
             let lead = self.lead(&unit);
@@ -582,6 +712,10 @@ impl Placer {
                     self.col,
                     Item::Glyph(Glyph::new(small.ch, origin, JIAZHU_SIZE)),
                 ));
+                if let Some(span) = small.span {
+                    self.spots
+                        .push((self.col, em_cell(origin.x, origin.y, JIAZHU_SIZE), span));
+                }
                 if let Some(filled) = small.mark {
                     self.out.push((
                         self.col,
@@ -614,12 +748,16 @@ impl Placer {
         self.jiazhu(smalls);
     }
 
-    fn insert(&mut self, items: &[Item]) {
+    fn insert(&mut self, items: &[Item], spots: &[(Rect, Span)]) {
         if self.y + HALF > self.cap + EPS {
             self.next_column();
         }
         for item in items {
             self.out.push((self.col, transform(item, 1.0, 0.0, self.y)));
+        }
+        for &(r, span) in spots {
+            self.spots
+                .push((self.col, em_cell(r.x, r.y + self.y, r.width), span));
         }
         self.used = true;
         self.line.clear();
@@ -682,8 +820,19 @@ impl BookSpec {
         self.place_document(doc, options).pages
     }
 
-    /// 同 [`Self::layout_document`]，另外返回锚点与批注的位置。
+    /// 同 [`Self::layout_document`]，另外返回锚点与批注的位置（`source_map` 为空）。
     pub fn place_document(&self, doc: &Document, options: &LayoutOptions) -> DocumentLayout {
+        self.place_spanned(doc, None, options)
+    }
+
+    /// 同 [`Self::place_document`]；给了 [`crate::parse_with_spans`] 的位置时，
+    /// 另外填 [`DocumentLayout::source_map`]（每个排出来的字在源文本里的字节区间）。
+    pub fn place_spanned(
+        &self,
+        doc: &Document,
+        spans: Option<&DocumentSpans>,
+        options: &LayoutOptions,
+    ) -> DocumentLayout {
         let font = self.grid.font_size;
         let cap = self.grid.rows() as f32;
         let mut tk = Tokenizer {
@@ -693,18 +842,26 @@ impl BookSpec {
         };
         let mut placer = Placer::new(cap);
         let mut prev: Option<Kind> = None;
-        for block in &doc.blocks {
+        for (index, block) in doc.blocks.iter().enumerate() {
+            let bs = spans.and_then(|s| s.blocks.get(index));
+            let inline_spans = bs.map(|b| b.inlines.as_slice());
             let kind = match block {
                 Block::Heading(title) => {
                     placer.start_block(0.0);
-                    placer.run(&tk.text(title));
+                    placer.run(&tk.text(title, bs.map_or(&[][..], |b| b.chars.as_slice())));
                     Kind::Heading
                 }
                 Block::Paragraph(inlines) if is_byline(inlines) => {
                     let smalls: Vec<Small> = inlines
                         .iter()
-                        .flat_map(|i| match i {
-                            Inline::Jiazhu(text) => tk.smalls(text),
+                        .enumerate()
+                        .flat_map(|(k, i)| match i {
+                            Inline::Jiazhu(text) => {
+                                let chars = inline_spans
+                                    .and_then(|s| s.get(k))
+                                    .map_or(&[][..], |s| s.chars.as_slice());
+                                tk.smalls(text, chars)
+                            }
                             _ => Vec::new(),
                         })
                         .collect();
@@ -715,13 +872,13 @@ impl BookSpec {
                     if options.paragraph_breaks || prev != Some(Kind::Paragraph) {
                         placer.start_block(0.0);
                     }
-                    placer.run(&tk.inlines(inlines));
+                    placer.run(&tk.inlines(inlines, inline_spans));
                     Kind::Paragraph
                 }
                 Block::Colophon(inlines) => {
                     let indent = (options.colophon_indent as f32).min(cap - 1.0).max(0.0);
                     placer.start_block(indent);
-                    placer.run(&tk.inlines(inlines));
+                    placer.run(&tk.inlines(inlines, inline_spans));
                     placer.indent = 0.0;
                     Kind::Colophon
                 }
@@ -729,11 +886,11 @@ impl BookSpec {
             prev = Some(kind);
         }
 
-        let note_chars = |text: &str| -> Vec<NoteChar> {
-            tk.smalls(text)
+        let note_chars = |text: &str, spans: &[Span]| -> (Vec<NoteChar>, Vec<Option<Span>>) {
+            tk.smalls(text, spans)
                 .into_iter()
-                .map(|s| (s.ch, s.mark))
-                .collect()
+                .map(|s| ((s.ch, s.mark), s.span))
+                .unzip()
         };
         let side = options.notes.side;
         if side.show {
@@ -755,23 +912,30 @@ impl BookSpec {
                     occupied.entry(*col).or_default().push(span);
                 }
             }
-            let sides: Vec<SideNote> = placer
-                .notes
-                .iter()
-                .filter(|(kind, _, _)| *kind == NoteKind::Side)
-                .filter_map(|(_, text, ids)| {
-                    let (col, y) = ids
-                        .clone()
-                        .find_map(|id| placer.glyphs.get(id).copied().flatten())?;
-                    Some(SideNote {
-                        col,
-                        y,
-                        chars: note_chars(text),
-                    })
-                })
-                .collect();
-            let items = notes::place_side(&sides, &mut occupied, &side, tk.gap, cap);
+            let mut sides: Vec<SideNote> = Vec::new();
+            let mut side_spans: Vec<Vec<Option<Span>>> = Vec::new();
+            for (kind, text, ids, spans) in &placer.notes {
+                if *kind != NoteKind::Side {
+                    continue;
+                }
+                let Some((col, y)) = ids
+                    .clone()
+                    .find_map(|id| placer.glyphs.get(id).copied().flatten())
+                else {
+                    continue;
+                };
+                let (chars, char_spans) = note_chars(text, spans);
+                sides.push(SideNote { col, y, chars });
+                side_spans.push(char_spans);
+            }
+            let mut trace: Vec<NoteTrace> = Vec::new();
+            let items = notes::place_side(&sides, &mut occupied, &side, tk.gap, cap, &mut trace);
             placer.out.extend(items);
+            for t in trace {
+                if let Some(&Some(span)) = side_spans.get(t.note).and_then(|s| s.get(t.ch)) {
+                    placer.spots.push((t.at, t.rect, span));
+                }
+            }
         }
 
         let per_page = (self.halves() * self.grid.columns as usize).max(1);
@@ -793,6 +957,23 @@ impl BookSpec {
             let (page, ox, oy) = origin(*col);
             pages[page].items.push(transform(item, font, ox, oy));
         }
+        let mut source_map: Vec<GlyphSpot> = placer
+            .spots
+            .iter()
+            .map(|&(col, r, span)| {
+                let (page, ox, oy) = origin(col);
+                GlyphSpot {
+                    page,
+                    bounds: Rect {
+                        x: ox + r.x * font,
+                        y: oy + r.y * font,
+                        width: r.width * font,
+                        height: r.height * font,
+                    },
+                    span,
+                }
+            })
+            .collect();
         let at = |col: usize, y: f32| {
             let (page, ox, oy) = origin(col);
             (page, pt(ox, oy + y * font))
@@ -812,7 +993,7 @@ impl BookSpec {
         let notes: Vec<NoteSpot> = placer
             .notes
             .iter()
-            .map(|(kind, text, ids)| NoteSpot {
+            .map(|(kind, text, ids, _)| NoteSpot {
                 kind: *kind,
                 text: text.clone(),
                 targets: ids
@@ -833,11 +1014,19 @@ impl BookSpec {
                     .collect(),
             })
             .collect();
-        self.place_margin_notes(&mut pages, &notes, &options.notes, &note_chars);
+        let note_spans: Vec<Vec<Span>> = placer.notes.iter().map(|n| n.3.clone()).collect();
+        source_map.extend(self.place_margin_notes(
+            &mut pages,
+            &notes,
+            &note_spans,
+            &options.notes,
+            &note_chars,
+        ));
         DocumentLayout {
             pages,
             anchors,
             notes,
+            source_map,
         }
     }
 
@@ -846,9 +1035,11 @@ impl BookSpec {
         &self,
         pages: &mut [DisplayList],
         spots: &[NoteSpot],
+        note_spans: &[Vec<Span>],
         options: &NoteOptions,
-        note_chars: &dyn Fn(&str) -> Vec<NoteChar>,
-    ) {
+        note_chars: &NoteCharsFn,
+    ) -> Vec<GlyphSpot> {
+        let mut source_map = Vec::new();
         let font = self.grid.font_size;
         let page_h = self.page_size().1;
         let half_w = self.grid.block_size().0;
@@ -873,30 +1064,47 @@ impl BookSpec {
             if !style.show {
                 continue;
             }
-            let list: Vec<MarginNote> = spots
-                .iter()
-                .filter(|spot| spot.kind == kind)
-                .filter_map(|spot| {
-                    let &(page, rect) = spot.targets.first()?;
-                    let half = (1..self.halves())
-                        .rev()
-                        .find(|&h| rect.x >= self.half_right(h) - EPS)
-                        .unwrap_or(0);
-                    let lo = self.half_right(half);
-                    Some(MarginNote {
-                        page,
-                        center: rect.x + rect.width / 2.0,
-                        bounds: (lo, lo + half_w),
-                        chars: note_chars(&spot.text),
-                    })
-                })
-                .collect();
-            for (page, item) in notes::place_margin(&list, area, &style, font) {
+            let mut list: Vec<MarginNote> = Vec::new();
+            let mut list_spans: Vec<Vec<Option<Span>>> = Vec::new();
+            for (index, spot) in spots.iter().enumerate() {
+                if spot.kind != kind {
+                    continue;
+                }
+                let Some(&(page, rect)) = spot.targets.first() else {
+                    continue;
+                };
+                let half = (1..self.halves())
+                    .rev()
+                    .find(|&h| rect.x >= self.half_right(h) - EPS)
+                    .unwrap_or(0);
+                let lo = self.half_right(half);
+                let spans = note_spans.get(index).map_or(&[][..], |s| s.as_slice());
+                let (chars, char_spans) = note_chars(&spot.text, spans);
+                list.push(MarginNote {
+                    page,
+                    center: rect.x + rect.width / 2.0,
+                    bounds: (lo, lo + half_w),
+                    chars,
+                });
+                list_spans.push(char_spans);
+            }
+            let mut trace: Vec<NoteTrace> = Vec::new();
+            for (page, item) in notes::place_margin(&list, area, &style, font, &mut trace) {
                 if let Some(list) = pages.get_mut(page) {
                     list.items.push(item);
                 }
             }
+            for t in trace {
+                if let Some(&Some(span)) = list_spans.get(t.note).and_then(|s| s.get(t.ch)) {
+                    source_map.push(GlyphSpot {
+                        page: t.at,
+                        bounds: t.rect,
+                        span,
+                    });
+                }
+            }
         }
+        source_map
     }
 }
 
@@ -1443,5 +1651,148 @@ mod tests {
         assert_eq!(chars(&head), "一二三");
         let small_marks = p.marks().filter(|m| m.center.y < 0.0).count();
         assert_eq!(small_marks, 2);
+    }
+
+    // ———————————————————————— 源文本映射（SourceMap） ————————————————————————
+
+    fn spanned(rows: u32, src: &str, opts: LayoutOptions) -> DocumentLayout {
+        let (doc, spans) = crate::source::parse_with_spans(src).unwrap();
+        book(rows).place_spanned(&doc, Some(&spans), &opts)
+    }
+
+    fn mapped_opts() -> LayoutOptions {
+        LayoutOptions::new(PunctMode::Judou)
+            .with_revision(RevisionMode::Annotated)
+            .with_notes(NoteOptions::all())
+    }
+
+    /// 每个字格都压在一个同字的 Glyph 上（位置、字号一致），且字取自源文本的那一段。
+    fn assert_spots_sit_on_glyphs(layout: &DocumentLayout, src: &str) {
+        assert!(!layout.source_map.is_empty());
+        for spot in &layout.source_map {
+            let raw = &src[spot.span.start..spot.span.end];
+            let ch = raw.chars().last().unwrap();
+            let page = &layout.pages[spot.page];
+            let hit = page.glyphs().any(|g| {
+                close(g.origin.x, spot.bounds.x)
+                    && close(g.origin.y, spot.bounds.y)
+                    && close(g.size, spot.bounds.width)
+                    && g.ch == punct::vertical_form(ch)
+            });
+            assert!(hit, "字格 {spot:?}（{raw}）下面没有对应的字");
+        }
+    }
+
+    fn spot_of<'a>(layout: &'a DocumentLayout, src: &str, text: &str) -> &'a GlyphSpot {
+        layout
+            .source_map
+            .iter()
+            .find(|s| &src[s.span.start..s.span.end] == text)
+            .unwrap_or_else(|| panic!("找不到「{text}」的字格"))
+    }
+
+    const MIXED: &str = "甲{{乙丙}}[丁>戊]己[>庚][辛>]子{侧:壬}丑{眉:癸}寅{脚:卯}";
+
+    #[test]
+    fn source_map_covers_body_jiazhu_revisions_and_notes() {
+        let layout = spanned(8, MIXED, mapped_opts());
+        assert_spots_sit_on_glyphs(&layout, MIXED);
+        // 正文、夹注、原字与旁注改字、增补、删除、侧批、眉批、脚注都有字格
+        for ch in [
+            "甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "子", "壬", "丑", "癸", "寅", "卯",
+        ] {
+            spot_of(&layout, MIXED, ch);
+        }
+        // 夹注小字、旁注改字是小字格；眉批在版框之上，脚注在页高之下
+        assert!(spot_of(&layout, MIXED, "乙").bounds.width < 10.0);
+        assert!(spot_of(&layout, MIXED, "戊").bounds.width < 10.0);
+        assert!(close(spot_of(&layout, MIXED, "甲").bounds.width, 10.0));
+        assert!(spot_of(&layout, MIXED, "癸").bounds.y < 0.0);
+        let page_h = book(8).page_size().1;
+        assert!(spot_of(&layout, MIXED, "卯").bounds.y > page_h);
+    }
+
+    #[test]
+    fn clean_revision_maps_only_the_revised_side() {
+        let layout = spanned(8, MIXED, normal().with_notes(NoteOptions::all()));
+        assert_spots_sit_on_glyphs(&layout, MIXED);
+        spot_of(&layout, MIXED, "戊");
+        spot_of(&layout, MIXED, "庚");
+        for gone in ["丁", "辛"] {
+            assert!(
+                !layout
+                    .source_map
+                    .iter()
+                    .any(|s| &MIXED[s.span.start..s.span.end] == gone),
+                "净本不该给「{gone}」记字格"
+            );
+        }
+    }
+
+    #[test]
+    fn source_map_follows_pull_back_and_page_breaks() {
+        // 每列 3 格、每叶 2 半叶 × 3 列：避头推出与跨叶都要跟着走
+        let src =
+            "天地玄，黃宇宙洪荒。日月盈昃，辰宿列張。寒來暑往，秋收冬藏。閏餘成歲，律呂調陽。";
+        let layout = spanned(3, src, normal());
+        assert!(layout.pages.len() > 1);
+        assert_spots_sit_on_glyphs(&layout, src);
+        assert!(layout.source_map.iter().any(|s| s.page == 1));
+        // 标点也有字格（现代标点占格）
+        assert_eq!(layout.source_map.len(), src.chars().count());
+    }
+
+    #[test]
+    fn the_golden_sample_maps_every_preset() {
+        let src = include_str!("../../../samples/xinjing.txt");
+        for opts in [
+            mapped_opts(),
+            normal().with_notes(NoteOptions::hidden().show(false, false, true)),
+            LayoutOptions::new(PunctMode::None),
+        ] {
+            assert_spots_sit_on_glyphs(&spanned(10, src, opts), src);
+        }
+    }
+
+    #[test]
+    fn spot_at_hits_cells_and_prefers_small_glyphs() {
+        let layout = spanned(8, MIXED, mapped_opts());
+        let jia = spot_of(&layout, MIXED, "甲");
+        let center = |s: &GlyphSpot| Point {
+            x: s.bounds.x + s.bounds.width / 2.0,
+            y: s.bounds.y + s.bounds.height / 2.0,
+        };
+        assert_eq!(layout.spot_at(jia.page, center(jia)), Some(jia));
+        let yi = spot_of(&layout, MIXED, "乙");
+        assert_eq!(layout.spot_at(yi.page, center(yi)), Some(yi));
+        let wu = spot_of(&layout, MIXED, "戊");
+        assert_eq!(layout.spot_at(wu.page, center(wu)), Some(wu));
+        assert_eq!(layout.spot_at(jia.page, Point { x: -50.0, y: -50.0 }), None);
+        assert_eq!(layout.spot_at(jia.page + 9, center(jia)), None);
+    }
+
+    #[test]
+    fn spot_for_offset_finds_the_char_or_the_one_before() {
+        let layout = spanned(8, MIXED, mapped_opts());
+        let at = |text: &str| MIXED.find(text).unwrap();
+        let text_of = |s: Option<&GlyphSpot>| s.map(|s| &MIXED[s.span.start..s.span.end]);
+        assert_eq!(text_of(layout.spot_for_offset(0)), Some("甲"));
+        assert_eq!(text_of(layout.spot_for_offset(at("乙"))), Some("乙"));
+        assert_eq!(text_of(layout.spot_for_offset(at("戊"))), Some("戊"));
+        assert_eq!(text_of(layout.spot_for_offset(at("壬"))), Some("壬"));
+        // 光标在标记 `{{` 上：退到前面的「甲」
+        assert_eq!(text_of(layout.spot_for_offset(at("{{"))), Some("甲"));
+        // 文末：最后一个字
+        assert_eq!(text_of(layout.spot_for_offset(MIXED.len())), Some("卯"));
+    }
+
+    #[test]
+    fn place_document_leaves_the_source_map_empty_and_pages_unchanged() {
+        let (doc, spans) = crate::source::parse_with_spans(MIXED).unwrap();
+        let plain = book(8).place_document(&doc, &mapped_opts());
+        let mapped = book(8).place_spanned(&doc, Some(&spans), &mapped_opts());
+        assert!(plain.source_map.is_empty());
+        assert_eq!(plain.pages, mapped.pages);
+        assert_eq!(plain.notes, mapped.notes);
     }
 }

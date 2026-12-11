@@ -3,8 +3,9 @@
 // (`nsh.json` "root").
 //
 // 字形和印章画在 Canvas 上，不进无障碍树；这里验证左文右纸外壳的交互
-// （预设切换、翻叶、印匣、编辑重排与报错）。坐标与拖章规则由
-// `src/model.rs` 的单元测试保证。
+// （预设切换、翻叶、印匣、编辑重排与报错、编辑器光标 → 纸面定位与自动翻叶）。
+// 坐标、拖章与「点纸面上的字 → 编辑器光标」的命中规则由 `src/model.rs` 的单元测试保证
+// （`app.press` 只能按在控件中心，纸面中心正好是版心 / 列缝，不压字）。
 import { expect, open, test } from "nsh/test";
 
 test("mounts the sample as the annotated edition", async () => {
@@ -48,4 +49,32 @@ test("relayouts as the source is edited and reports bad markup", async () => {
   await app.waitUntil(() =>
     app.texts().some((t) => t.startsWith("源文本有误（右侧保留上一版）")),
   );
+});
+
+test("shows the locate hint before the caret moves", async () => {
+  const app = await open(".");
+  expect(app.texts()).toContain("定位：点纸面上的字，或在左侧移动光标");
+});
+
+test("follows the editor caret onto the paper and turns the leaf", async () => {
+  const app = await open(".");
+  // 点进编辑器，光标跳到文末：最后一个字在第 2 叶，纸面自动翻过去并定位
+  await app.type("id:source", "");
+  await app.keyboard.press("mod+down");
+  await app.waitFor("第 2 / 2 叶");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.startsWith("定位：第 2 叶 · ")),
+  );
+  // 回到文首：翻回第 1 叶
+  await app.keyboard.press("mod+up");
+  await app.waitFor("第 1 / 2 叶");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.startsWith("定位：第 1 叶 · ")),
+  );
+});
+
+test("pressing blank paper keeps the caret where it was", async () => {
+  const app = await open(".");
+  await app.press("id:paper");
+  expect(app.texts()).toContain("定位：点纸面上的字，或在左侧移动光标");
 });

@@ -109,126 +109,290 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+/// 源文本里的一段 UTF-8 字节区间 `[start, end)`，相对传给 [`parse_with_spans`] 的原文（含 BOM）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Span {
+    pub fn new(start: usize, end: usize) -> Self {
+        Self { start, end }
+    }
+
+    /// 字节偏移 `offset` 是否落在区间里（`start <= offset < end`）。
+    pub fn contains(&self, offset: usize) -> bool {
+        self.start <= offset && offset < self.end
+    }
+}
+
+/// 与 [`Document`] 平行的源文本位置：`blocks[i]` 对应 `doc.blocks[i]`。
+///
+/// 不改 `Document` / `Inline` 本身，原有调用方和相等比较都不受影响。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DocumentSpans {
+    pub blocks: Vec<BlockSpans>,
+}
+
+/// 一个块的源文本位置。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BlockSpans {
+    /// 整块（篇名行、落款行或整段）
+    pub span: Span,
+    /// `Heading`：篇名里每个字
+    pub chars: Vec<Span>,
+    /// `Paragraph` / `Colophon`：与 `inlines` 一一对应
+    pub inlines: Vec<InlineSpans>,
+}
+
+/// 一个行内节点的源文本位置。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InlineSpans {
+    /// 整个节点（含标记括号）
+    pub span: Span,
+    /// 节点主文字里每个字：`Text` 的字、夹注小字、批语、锚名；`Revision` 是原字一侧
+    pub chars: Vec<Span>,
+    /// `Revision` 改字一侧的每个字；其余节点为空
+    pub revised: Vec<Span>,
+}
+
+/// 源文本里的一个字与它的字节区间（转义字符含反斜杠）。
+type SChar = (char, Span);
+
+fn text_of(chars: &[SChar]) -> String {
+    chars.iter().map(|c| c.0).collect()
+}
+
+fn spans_of(chars: &[SChar]) -> Vec<Span> {
+    chars.iter().map(|c| c.1).collect()
+}
+
+fn cover(chars: &[SChar]) -> Span {
+    match (chars.first(), chars.last()) {
+        (Some(a), Some(b)) => Span::new(a.1.start, b.1.end),
+        _ => Span::default(),
+    }
+}
+
+fn trim(chars: &[SChar]) -> &[SChar] {
+    let start = chars
+        .iter()
+        .position(|c| !c.0.is_whitespace())
+        .unwrap_or(chars.len());
+    let end = chars
+        .iter()
+        .rposition(|c| !c.0.is_whitespace())
+        .map_or(start, |i| i + 1);
+    &chars[start..end.max(start)]
+}
+
+fn trim_end(chars: &[SChar]) -> &[SChar] {
+    let end = chars
+        .iter()
+        .rposition(|c| !c.0.is_whitespace())
+        .map_or(0, |i| i + 1);
+    &chars[..end]
+}
+
 pub fn parse(source: &str) -> Result<Document, ParseError> {
-    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    parse_with_spans(source).map(|(doc, _)| doc)
+}
+
+/// 同 [`parse`]，另外返回每个块、每个行内节点、每个字在源文本里的字节区间。
+pub fn parse_with_spans(source: &str) -> Result<(Document, DocumentSpans), ParseError> {
+    let base = if source.starts_with('\u{feff}') { 3 } else { 0 };
+    let body = &source[base..];
     let mut blocks = Vec::new();
-    let mut pending = String::new();
+    let mut spans = Vec::new();
+    let mut pending: Vec<SChar> = Vec::new();
     let mut pending_line = 0usize;
 
-    for (index, raw) in source.lines().enumerate() {
+    let mut offset = base;
+    for (index, piece) in body.split('\n').enumerate() {
+        let line_start = offset;
+        offset += piece.len() + 1;
         let line_no = index + 1;
-        let line = raw.trim_end();
-        if line.starts_with('%') {
+        let raw = piece.strip_suffix('\r').unwrap_or(piece);
+        let chars: Vec<SChar> = raw
+            .char_indices()
+            .map(|(i, c)| (c, Span::new(line_start + i, line_start + i + c.len_utf8())))
+            .collect();
+        let line = trim_end(&chars);
+        if line.first().map(|c| c.0) == Some('%') {
             continue;
         }
-        if line.trim().is_empty() {
-            flush_paragraph(&mut blocks, &mut pending, pending_line)?;
+        if trim(line).is_empty() {
+            flush_paragraph(&mut blocks, &mut spans, &mut pending, pending_line)?;
             continue;
         }
-        if let Some(title) = line.strip_prefix("# ") {
-            flush_paragraph(&mut blocks, &mut pending, pending_line)?;
-            blocks.push(Block::Heading(title.trim().to_owned()));
+        let starts = |prefix: &str| {
+            line.len() >= prefix.chars().count()
+                && text_of(&line[..prefix.chars().count()]) == prefix
+        };
+        if starts("# ") {
+            flush_paragraph(&mut blocks, &mut spans, &mut pending, pending_line)?;
+            let title = trim(&line[2..]);
+            blocks.push(Block::Heading(text_of(title)));
+            spans.push(BlockSpans {
+                span: cover(line),
+                chars: spans_of(title),
+                inlines: Vec::new(),
+            });
             continue;
         }
-        if let Some(rest) = line.strip_prefix("> ") {
-            flush_paragraph(&mut blocks, &mut pending, pending_line)?;
-            let inlines = parse_inlines(rest.trim()).map_err(|message| ParseError {
-                line: line_no,
-                message,
-            })?;
+        if starts("> ") {
+            flush_paragraph(&mut blocks, &mut spans, &mut pending, pending_line)?;
+            let (inlines, inline_spans) =
+                parse_inlines(trim(&line[2..])).map_err(|message| ParseError {
+                    line: line_no,
+                    message,
+                })?;
             blocks.push(Block::Colophon(inlines));
+            spans.push(BlockSpans {
+                span: cover(line),
+                chars: Vec::new(),
+                inlines: inline_spans,
+            });
             continue;
         }
         if pending.is_empty() {
             pending_line = line_no;
         }
-        pending.push_str(line);
+        pending.extend_from_slice(line);
     }
-    flush_paragraph(&mut blocks, &mut pending, pending_line)?;
-    Ok(Document { blocks })
+    flush_paragraph(&mut blocks, &mut spans, &mut pending, pending_line)?;
+    Ok((Document { blocks }, DocumentSpans { blocks: spans }))
 }
 
 fn flush_paragraph(
     blocks: &mut Vec<Block>,
-    pending: &mut String,
+    spans: &mut Vec<BlockSpans>,
+    pending: &mut Vec<SChar>,
     line: usize,
 ) -> Result<(), ParseError> {
     if pending.is_empty() {
         return Ok(());
     }
-    let inlines = parse_inlines(pending).map_err(|message| ParseError { line, message })?;
+    let (inlines, inline_spans) =
+        parse_inlines(pending).map_err(|message| ParseError { line, message })?;
+    spans.push(BlockSpans {
+        span: cover(pending),
+        chars: Vec::new(),
+        inlines: inline_spans,
+    });
     pending.clear();
     blocks.push(Block::Paragraph(inlines));
     Ok(())
 }
 
-fn parse_inlines(text: &str) -> Result<Vec<Inline>, String> {
-    let chars: Vec<char> = text.chars().collect();
+fn parse_inlines(chars: &[SChar]) -> Result<(Vec<Inline>, Vec<InlineSpans>), String> {
     let mut out = Vec::new();
-    let mut buf = String::new();
+    let mut out_spans = Vec::new();
+    let mut buf: Vec<SChar> = Vec::new();
+    let flush = |buf: &mut Vec<SChar>, out: &mut Vec<Inline>, out_spans: &mut Vec<InlineSpans>| {
+        if !buf.is_empty() {
+            out.push(Inline::Text(text_of(buf)));
+            out_spans.push(InlineSpans {
+                span: cover(buf),
+                chars: spans_of(buf),
+                revised: Vec::new(),
+            });
+            buf.clear();
+        }
+    };
     let mut i = 0;
     while i < chars.len() {
-        match chars[i] {
+        match chars[i].0 {
             '\\' => {
                 let next = chars.get(i + 1).ok_or("行尾的 `\\` 后面没有字符")?;
-                buf.push(*next);
+                buf.push((next.0, Span::new(chars[i].1.start, next.1.end)));
                 i += 2;
             }
             '{' | '[' => {
-                if !buf.is_empty() {
-                    out.push(Inline::Text(std::mem::take(&mut buf)));
-                }
-                let (inline, next) = parse_marker(&chars, i)?;
+                flush(&mut buf, &mut out, &mut out_spans);
+                let (inline, inline_spans, next) = parse_marker(chars, i)?;
                 out.push(inline);
+                out_spans.push(inline_spans);
                 i = next;
             }
             c @ ('}' | ']') => {
                 return Err(format!("多余的 `{c}`；要当字面字符用，请写成 `\\{c}`"));
             }
-            c => {
-                buf.push(c);
+            _ => {
+                buf.push(chars[i]);
                 i += 1;
             }
         }
     }
-    if !buf.is_empty() {
-        out.push(Inline::Text(buf));
-    }
-    Ok(out)
+    flush(&mut buf, &mut out, &mut out_spans);
+    Ok((out, out_spans))
 }
 
-/// `start` 指向 `{` 或 `[`。返回节点与标记之后的下标。
-fn parse_marker(chars: &[char], start: usize) -> Result<(Inline, usize), String> {
-    if chars[start] == '[' {
+/// `start` 指向 `{` 或 `[`。返回节点、它的位置与标记之后的下标。
+fn parse_marker(chars: &[SChar], start: usize) -> Result<(Inline, InlineSpans, usize), String> {
+    let whole = |next: usize| cover(&chars[start..next]);
+    if chars[start].0 == '[' {
         let (raw, next) = read_until(chars, start + 1, &[']'])?;
-        return Ok((parse_revision(&raw)?, next));
+        let (inline, original, revised) = parse_revision(&raw)?;
+        return Ok((
+            inline,
+            InlineSpans {
+                span: whole(next),
+                chars: original,
+                revised,
+            },
+            next,
+        ));
     }
-    if chars.get(start + 1) == Some(&'{') {
+    if chars.get(start + 1).map(|c| c.0) == Some('{') {
         let (raw, next) = read_until(chars, start + 2, &['}', '}'])?;
         let text = unescape(&raw);
-        if text.trim().is_empty() {
+        if text_of(&text).trim().is_empty() {
             return Err("夹注 `{{}}` 是空的".to_owned());
         }
-        return Ok((Inline::Jiazhu(text), next));
+        return Ok((
+            Inline::Jiazhu(text_of(&text)),
+            InlineSpans {
+                span: whole(next),
+                chars: spans_of(&text),
+                revised: Vec::new(),
+            },
+            next,
+        ));
     }
     let (raw, next) = read_until(chars, start + 1, &['}'])?;
-    Ok((parse_tag(&raw)?, next))
+    let (inline, text) = parse_tag(&raw)?;
+    Ok((
+        inline,
+        InlineSpans {
+            span: whole(next),
+            chars: text,
+            revised: Vec::new(),
+        },
+        next,
+    ))
 }
 
 /// 读到 `close` 为止，返回原样（仍带转义）的内容与 `close` 之后的下标。
-fn read_until(chars: &[char], from: usize, close: &[char]) -> Result<(String, usize), String> {
-    let mut raw = String::new();
+fn read_until(chars: &[SChar], from: usize, close: &[char]) -> Result<(Vec<SChar>, usize), String> {
+    let mut raw = Vec::new();
     let mut j = from;
     while j < chars.len() {
-        if chars[j] == '\\' {
-            raw.push('\\');
+        if chars[j].0 == '\\' {
+            raw.push(chars[j]);
             if let Some(&escaped) = chars.get(j + 1) {
                 raw.push(escaped);
             }
             j += 2;
             continue;
         }
-        if chars[j..].starts_with(close) {
+        if chars.len() - j >= close.len()
+            && chars[j..j + close.len()]
+                .iter()
+                .zip(close)
+                .all(|(a, b)| a.0 == *b)
+        {
             return Ok((raw, j + close.len()));
         }
         raw.push(chars[j]);
@@ -241,43 +405,44 @@ fn read_until(chars: &[char], from: usize, close: &[char]) -> Result<(String, us
 }
 
 /// 在未转义的位置上，按第一个出现的分隔符一分为二（两半仍带转义）。
-fn split_unescaped(raw: &str, delims: &[char]) -> Option<(String, String)> {
-    let mut head = String::new();
-    let mut chars = raw.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            head.push(c);
-            if let Some(next) = chars.next() {
-                head.push(next);
-            }
+fn split_unescaped(raw: &[SChar], delims: &[char]) -> Option<(Vec<SChar>, Vec<SChar>)> {
+    let mut j = 0;
+    while j < raw.len() {
+        if raw[j].0 == '\\' {
+            j += 2;
             continue;
         }
-        if delims.contains(&c) {
-            return Some((head, chars.collect()));
+        if delims.contains(&raw[j].0) {
+            return Some((raw[..j].to_vec(), raw[j + 1..].to_vec()));
         }
-        head.push(c);
+        j += 1;
     }
     None
 }
 
-fn unescape(raw: &str) -> String {
-    let mut out = String::new();
-    let mut chars = raw.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(next) = chars.next() {
-                out.push(next);
+/// 去掉转义；被转义的字的区间连同反斜杠。
+fn unescape(raw: &[SChar]) -> Vec<SChar> {
+    let mut out = Vec::new();
+    let mut j = 0;
+    while j < raw.len() {
+        if raw[j].0 == '\\' {
+            if let Some(next) = raw.get(j + 1) {
+                out.push((next.0, Span::new(raw[j].1.start, next.1.end)));
             }
+            j += 2;
         } else {
-            out.push(c);
+            out.push(raw[j]);
+            j += 1;
         }
     }
     out
 }
 
-fn parse_tag(raw: &str) -> Result<Inline, String> {
-    let (head, text) = split_unescaped(raw, &[':', '：'])
+fn parse_tag(raw_chars: &[SChar]) -> Result<(Inline, Vec<Span>), String> {
+    let raw = text_of(raw_chars);
+    let (head, text) = split_unescaped(raw_chars, &[':', '：'])
         .ok_or_else(|| format!("标记 `{{{raw}}}` 缺少冒号，应写成 `{{侧:批语}}`"))?;
+    let head = text_of(&head);
     let head = head.trim();
     let mut head_chars = head.chars();
     let tag = head_chars.next().ok_or("标记名为空")?;
@@ -293,37 +458,50 @@ fn parse_tag(raw: &str) -> Result<Inline, String> {
         }
         Some(n)
     };
-    let text = unescape(&text).trim().to_owned();
+    let unescaped = unescape(&text);
+    let body = trim(&unescaped);
+    let text = text_of(body);
     if text.is_empty() {
         return Err(format!("标记 `{head}` 的内容是空的"));
     }
+    let char_spans = spans_of(body);
     let note = |kind| Inline::Note {
         kind,
         span: span.unwrap_or(1),
         text: text.clone(),
     };
-    match tag {
-        '侧' | '側' => Ok(note(NoteKind::Side)),
-        '眉' => Ok(note(NoteKind::Head)),
-        '脚' | '腳' => Ok(note(NoteKind::Foot)),
+    let inline = match tag {
+        '侧' | '側' => note(NoteKind::Side),
+        '眉' => note(NoteKind::Head),
+        '脚' | '腳' => note(NoteKind::Foot),
         '锚' | '錨' => {
             if span.is_some() {
                 return Err("锚点不带字数，应写成 `{锚:名}`".to_owned());
             }
-            Ok(Inline::Anchor(text))
+            Inline::Anchor(text)
         }
-        other => Err(format!("未知标记 `{other}`，可用：侧 眉 脚 锚")),
-    }
+        other => return Err(format!("未知标记 `{other}`，可用：侧 眉 脚 锚")),
+    };
+    Ok((inline, char_spans))
 }
 
-fn parse_revision(raw: &str) -> Result<Inline, String> {
+type RevisionParts = (Inline, Vec<Span>, Vec<Span>);
+
+fn parse_revision(raw: &[SChar]) -> Result<RevisionParts, String> {
     let (original, revised) = split_unescaped(raw, &['>'])
-        .ok_or_else(|| format!("改字标记 `[{raw}]` 缺少 `>`，应写成 `[原>改]`"))?;
+        .ok_or_else(|| format!("改字标记 `[{}]` 缺少 `>`，应写成 `[原>改]`", text_of(raw)))?;
     let (original, revised) = (unescape(&original), unescape(&revised));
     if original.is_empty() && revised.is_empty() {
         return Err("改字标记 `[>]` 两侧都是空的".to_owned());
     }
-    Ok(Inline::Revision { original, revised })
+    Ok((
+        Inline::Revision {
+            original: text_of(&original),
+            revised: text_of(&revised),
+        },
+        spans_of(&original),
+        spans_of(&revised),
+    ))
 }
 
 #[cfg(test)]
@@ -507,5 +685,60 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "应当报错：{bad}");
         }
+    }
+
+    fn slice(source: &str, span: Span) -> &str {
+        &source[span.start..span.end]
+    }
+
+    #[test]
+    fn spans_point_back_into_the_source() {
+        let src = "# 題目\n\n菩薩{{即觀}}心無[挂>罣]礙{侧2:批\\}語}\n續行[>度]\n> 落款{锚:印}";
+        let (doc, spans) = parse_with_spans(src).unwrap();
+        assert_eq!(doc, parse(src).unwrap());
+        assert_eq!(spans.blocks.len(), doc.blocks.len());
+        let heading: Vec<&str> = spans.blocks[0]
+            .chars
+            .iter()
+            .map(|s| slice(src, *s))
+            .collect();
+        assert_eq!(heading, ["題", "目"]);
+        let para = &spans.blocks[1].inlines;
+        let Block::Paragraph(inlines) = &doc.blocks[1] else {
+            panic!()
+        };
+        assert_eq!(para.len(), inlines.len());
+        // 正文：每个字一段
+        assert_eq!(slice(src, para[0].chars[1]), "薩");
+        // 夹注：小字与整个标记
+        assert_eq!(slice(src, para[1].span), "{{即觀}}");
+        assert_eq!(slice(src, para[1].chars[0]), "即");
+        // 改字：原字与改字分开
+        assert_eq!(slice(src, para[3].chars[0]), "挂");
+        assert_eq!(slice(src, para[3].revised[0]), "罣");
+        // 批注：转义字带上反斜杠
+        assert_eq!(slice(src, para[5].span), "{侧2:批\\}語}");
+        let note: Vec<&str> = para[5].chars.iter().map(|s| slice(src, *s)).collect();
+        assert_eq!(note, ["批", "\\}", "語"]);
+        // 段内换行接排，位置仍指向第二行
+        assert_eq!(slice(src, para[6].chars[0]), "續");
+        assert!(para[7].chars.is_empty());
+        assert_eq!(slice(src, para[7].revised[0]), "度");
+        // 落款与锚点
+        let colophon = &spans.blocks[2].inlines;
+        assert_eq!(slice(src, colophon[0].chars[0]), "落");
+        assert_eq!(slice(src, colophon[1].span), "{锚:印}");
+    }
+
+    #[test]
+    fn spans_count_bom_and_crlf() {
+        let src = "\u{feff}甲\r\n乙{侧: 丙 }";
+        let (_, spans) = parse_with_spans(src).unwrap();
+        let p = &spans.blocks[0].inlines;
+        assert_eq!(slice(src, p[0].chars[0]), "甲");
+        assert_eq!(slice(src, p[0].chars[1]), "乙");
+        assert_eq!(p[1].chars.len(), 1);
+        assert_eq!(slice(src, p[1].chars[0]), "丙");
+        assert!(Span::new(3, 6).contains(3) && !Span::new(3, 6).contains(6));
     }
 }

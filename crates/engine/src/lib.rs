@@ -19,8 +19,11 @@ pub use display_list::{
     Color, DisplayList, Glyph, Item, Mark, Point, Polygon, Rect, Stamp, StampBlend, Stroke,
 };
 pub use grid::{PageSpec, VerticalGrid};
-pub use layout::{AnchorSpot, DocumentLayout, LayoutOptions, NoteSpot, RevisionMode};
+pub use layout::{AnchorSpot, DocumentLayout, GlyphSpot, LayoutOptions, NoteSpot, RevisionMode};
 pub use notes::{NoteOptions, NoteStyle};
 pub use overlays::{OverlayError, StampAnchor, StampSpec};
 pub use punct::{Class, PunctMode, PunctShape};
-pub use source::{Block, Document, Inline, NoteKind, ParseError, RevisionView, parse};
+pub use source::{
+    Block, BlockSpans, Document, DocumentSpans, Inline, InlineSpans, NoteKind, ParseError,
+    RevisionView, Span, parse, parse_with_spans,
+};
