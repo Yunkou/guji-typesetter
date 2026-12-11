@@ -1,0 +1,13 @@
+[package]
+name = "guji-svg-writer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "极简 SVG 写出器：消费 DisplayList 产出独立可打开的 SVG"
+
+[dependencies]
+guji-engine = { path = "../engine" }
+
+[[example]]
+name = "xinjing_svg"
+path = "examples/xinjing_svg.rs"

@@ -29,7 +29,7 @@ NSH 提供屏幕绘制，**没有 PDF/SVG 导出**。所以引擎只产出「已
 
 ## 开发
 
-需要 [NSH](https://nsh.dev/docs/rust) 0.8.x 与 Rust 1.99+。
+需要 [NSH](https://nsh.dev/docs/rust) 0.5.1 与 Rust 1.99+（需 nightly 工具链以支持 edition2024）。
 
 ```sh
 cargo run --manifest-path app/Cargo.toml   # 桌面窗口
