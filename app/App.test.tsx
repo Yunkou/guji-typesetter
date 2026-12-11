@@ -266,7 +266,7 @@ test("loads the new sample into the editor and follows its caret", async () => {
 // ── 阶段 C3：自适应比例、点空白取消选中、快捷键 ──
 // 纸叶画布带无障碍标签「纸叶 NN%」（当前屏幕缩放）；测试里扫一遍取出数值。
 const paperPercent = (app: any): number => {
-  for (let p = 30; p <= 130; p++) {
+  for (let p = 30; p <= 300; p++) {
     if (app.shows(`label:纸叶 ${p}%`)) return p;
   }
   throw new Error("no paper scale label on screen");
@@ -373,4 +373,46 @@ test("Cmd/Ctrl+E exports the SVGs", async () => {
   await app.waitUntil(() =>
     app.texts().some((t) => t.startsWith("刻本 · 共 1 叶 · 印 3 方 · 已导出 ")),
   );
+});
+
+// ── 窗口自适应与可拖分栏 ──
+test("the paper keeps scaling with the window instead of stopping at 100%", async () => {
+  const app = await launch();
+  const base = paperPercent(app);
+  await app.setViewport(1600, 1000);
+  await app.waitUntil(() => paperPercent(app) > base);
+  const big = paperPercent(app);
+  await app.setViewport(2400, 1400);
+  await app.waitUntil(() => paperPercent(app) > big);
+  const huge = paperPercent(app);
+  // 旧版在 100% 封顶，大屏拉大窗口纸叶就不再变大
+  expect(huge).toBeGreaterThan(100);
+  await app.setViewport(1100, 780);
+  await app.waitUntil(() => paperPercent(app) === base);
+});
+
+test("has a split handle between the source and the desk that hides with the source", async () => {
+  const app = await launch();
+  expect(app.shows("id:split-handle")).toBe(true);
+  expect(app.shows("label:拖动调整源码栏与预览宽度")).toBe(true);
+  await app.press("收起源码");
+  await app.waitUntil(() => !app.shows("id:split-handle"));
+  await app.press("展开源码");
+  await app.waitUntil(() => app.shows("id:split-handle"));
+});
+
+test("dragging the split handle is not a click on the blank desk", async () => {
+  const app = await launch();
+  await placeSeal(app);
+  await app.drag("id:split-handle", { x: -100, y: 0 });
+  // 拖分栏不是点案头空白：印章依然被选中
+  expect(app.texts()).toContain("撤印");
+});
+
+test("double pressing the split handle restores the default width", async () => {
+  const app = await launch();
+  const before = paperPercent(app);
+  await app.press("id:split-handle");
+  await app.press("id:split-handle");
+  await app.waitUntil(() => paperPercent(app) === before);
 });

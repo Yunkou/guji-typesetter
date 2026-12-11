@@ -17,8 +17,10 @@
 //! - **底栏（单行）**：左报错优先、否则双向定位（第 n 叶 · 「字」 · 第 k 行），
 //!   右为版式 · 叶数 · 印数与导出反馈。
 //!
-//! - **自适应**：左栏与案头按 1 : 2 弹性分宽（300–460pt），纸叶缩放随案头视口（`on_layout`）与
-//!   「收起源码」伸缩（[`fit_scale`]）。点案头空白 = 放下手里的印、取消选中、编辑器失焦。
+//! - **自适应**：纸叶缩放完全由案头（`on_layout` 实测）可用宽高决定（[`fit_scale`]，上限 3 倍），
+//!   放大窗口等比放大、缩小窗口等比缩小。点案头空白 = 放下手里的印、取消选中、编辑器失焦。
+//! - **可拖分栏**：左栏（源文本）与案头之间有 7pt 的拖拽热区（[`clamp_source_width`]），
+//!   拖动由整个窗口监听移动 / 抬起，甩出热区也不断拖；双击热区恢复默认宽度。
 //! - **快捷键**（编辑器有焦点时让给编辑器）：`Esc` 一次剥一层（手里的印 → 印匣 → 选中的印 → 编辑器失焦）、
 //!   `Delete` / `Backspace` 撤印、`←` `→` `[` `]` 翻叶、`Cmd/Ctrl+E` 导出 SVG。
 //!
@@ -48,18 +50,24 @@ const SCALE: f32 = 0.75;
 const PAPER_MAX_PX: f32 = 585.0;
 /// 纸面在屏幕上的高度上限（点）：默认窗口（1100×780）里，顶栏、底栏、纸下翻叶条、印匣面板与印章检视条同时出现时的余量。
 const PAPER_MAX_H_PX: f32 = 490.0;
-/// 源文本栏：与案头按 1 : 2 弹性分账（约三成宽），再夹在 [最小, 最大] 之间。
-const SOURCE_MIN_PX: f32 = 300.0;
-const SOURCE_MAX_PX: f32 = 460.0;
+/// 源文本栏宽度：默认取主区宽的约三成四；用户拖过后以拖定的为准。
+/// 下限 220pt；上限留给案头至少 360pt（但上限本身不低于 260pt，窗口极窄时两侧仍可用）。
+const SOURCE_MIN_PX: f32 = 220.0;
+const SOURCE_FLOOR_MAX_PX: f32 = 260.0;
+const DESK_MIN_PX: f32 = 360.0;
+const SOURCE_DEFAULT_RATIO: f32 = 0.34;
+/// 主区还没量到宽（首帧）时的源文本栏宽度。
+const SOURCE_FALLBACK_PX: f32 = 360.0;
+/// 左右栏之间拖拽热区的宽度（点）；内里只画 1pt 细线。
+const SPLIT_HANDLE_PX: f32 = 7.0;
 /// 案头里纸叶按视口自适应：左右内边距 + 纸框边线共占的宽度（点）。
 const DESK_PAD_X: f32 = 34.0;
 /// 案头里留给纸叶之外的高度（点）：上下内边距、翻叶条、行间距、「展开源码」行。
 const DESK_CHROME_Y: f32 = 150.0;
 /// 源码栏展开时，再给印匣面板与印章检视条留的高度（点），免得它们把纸叶顶出视口。
 const DESK_PANEL_ROOM_Y: f32 = 76.0;
-/// 自适应缩放的上限：源码栏展开时 / 收起专注预览时。
-const FIT_MAX_OPEN: f32 = 1.0;
-const FIT_MAX_FOCUS: f32 = 1.2;
+/// 自适应缩放的上限：只防极端大屏下把纸叶放成一面墙；日常由案头实际宽高决定，不会撞到它。
+const FIT_MAX: f32 = 3.0;
 /// 自适应缩放的下限：窗口再小也不小于它（案头自己滚动）。
 const FIT_MIN: f32 = 0.4;
 
@@ -69,6 +77,29 @@ pub fn display_scale(paper_w: f32, paper_h: f32) -> f32 {
         .min(PAPER_MAX_PX / paper_w)
         .min(PAPER_MAX_H_PX / paper_h)
 }
+/// 源文本栏宽度的合法区间 `(min, max)`：主区总宽 `main_w` 里，案头至少留 [`DESK_MIN_PX`]。
+pub fn source_bounds(main_w: f32) -> (f32, f32) {
+    let max = (main_w - DESK_MIN_PX - SPLIT_HANDLE_PX)
+        .max(SOURCE_FLOOR_MAX_PX)
+        .max(SOURCE_MIN_PX);
+    (SOURCE_MIN_PX, max)
+}
+
+/// 把想要的源文本栏宽度夹进 [`source_bounds`]。
+pub fn clamp_source_width(want: f32, main_w: f32) -> f32 {
+    let (min, max) = source_bounds(main_w);
+    want.clamp(min, max)
+}
+
+/// 源文本栏当前该有多宽：用户拖定的（随窗口夹紧）；没拖过就取主区的默认比例；
+/// 主区还没量到宽（`main_w` 为 0，首帧）就取固定值。
+pub fn source_width(chosen: Option<f32>, main_w: f32) -> f32 {
+    if main_w <= 0.0 {
+        return chosen.unwrap_or(SOURCE_FALLBACK_PX);
+    }
+    clamp_source_width(chosen.unwrap_or(main_w * SOURCE_DEFAULT_RATIO), main_w)
+}
+
 /// 视口自适应：案头（右栏）可用的宽高 → 纸面缩放。
 /// 还没量到案头（`avail_*` 为 0，首帧）就回退到 [`display_scale`] 的默认窗口缩放；
 /// `focus`（收起源码专注预览）上限更大，且不再给印匣面板 / 检视条留位。
@@ -76,12 +107,13 @@ pub fn fit_scale(avail_w: f32, avail_h: f32, paper_w: f32, paper_h: f32, focus: 
     if avail_w <= 0.0 || avail_h <= 0.0 {
         return display_scale(paper_w, paper_h);
     }
-    let (cap, room_y) = if focus {
-        (FIT_MAX_FOCUS, DESK_CHROME_Y)
+    let room_y = if focus {
+        DESK_CHROME_Y
     } else {
-        (FIT_MAX_OPEN, DESK_CHROME_Y + DESK_PANEL_ROOM_Y)
+        DESK_CHROME_Y + DESK_PANEL_ROOM_Y
     };
-    cap.min((avail_w - DESK_PAD_X) / paper_w)
+    FIT_MAX
+        .min((avail_w - DESK_PAD_X) / paper_w)
         .min((avail_h - room_y) / paper_h)
         .max(FIT_MIN)
 }
@@ -266,6 +298,23 @@ pub fn App() -> impl IntoElement {
     // 印匣面板是否展开；源文本栏是否展开
     let tray = signal(false);
     let source_open = signal(true);
+    // 主行（左栏 + 分隔条 + 案头）量到的总宽；用户拖定的源文本栏宽（None = 默认比例）；
+    // 拖动中：按下时的 (指针 x, 栏宽)；刚拖完（吞掉随后落在案头上的那一下）。
+    let main_w = signal(0.0_f32);
+    let split_w = signal(None::<f32>);
+    let split_drag = signal(None::<(f32, f32)>);
+    let split_moved = signal(false);
+    let just_dragged = signal(false);
+    // 拖完：收尾，并记下「刚拖过」好让随后落在案头上的那一下不当成点空白
+    let finish_drag = move || {
+        if split_drag.get_untracked().is_some() {
+            split_drag.set(None);
+            if split_moved.get_untracked() {
+                just_dragged.set(true);
+            }
+        }
+    };
+    let source_px = move || source_width(split_w.get(), main_w.get());
     let uris: Rc<BTreeMap<String, String>> = Rc::new(ws.with_untracked(|w| {
         w.assets()
             .iter()
@@ -280,6 +329,7 @@ pub fn App() -> impl IntoElement {
         let (w, h) = desk_size.get();
         fit_scale(w, h, paper_w, paper_h, !source_open.get())
     };
+    let source_px_now = move || source_width(split_w.get_untracked(), main_w.get_untracked());
     let scale_now = move || {
         let (w, h) = desk_size.get_untracked();
         fit_scale(w, h, paper_w, paper_h, !source_open.get_untracked())
@@ -431,12 +481,10 @@ pub fn App() -> impl IntoElement {
                 })
                 .size_full();
             view()
-                .flex_1()
-                .min_w(px(SOURCE_MIN_PX))
-                .max_w(px(SOURCE_MAX_PX))
+                .w(move || px(source_px()))
+                .flex_shrink_0()
+                .min_w(px(0.0))
                 .flex_col()
-                .border_r_1()
-                .border_color(move || theme().border)
                 .bg(move || theme().background)
                 .child(
                     view()
@@ -507,6 +555,48 @@ pub fn App() -> impl IntoElement {
                 .child(ghost("完成").on_press(move || {
                     tray.set(false);
                     ws.update(|w| w.disarm());
+                }))
+        },
+    );
+
+    // ── 左右分隔条：7pt 热区，内里 1pt 细线；悬停 / 拖动时线变朱色 ──
+    // 移动与抬起由根视图监听（甩出热区也不断拖），这里只管按下与双击复位。
+    let split_handle = when(
+        move || source_open.get(),
+        move || {
+            view()
+                .test_id("split-handle")
+                .label("拖动调整源码栏与预览宽度")
+                .w(px(SPLIT_HANDLE_PX))
+                .flex_shrink_0()
+                .flex_row()
+                .justify_center()
+                .cursor(Cursor::ColResize)
+                .bg(move || {
+                    if split_drag.get().is_some() {
+                        SOFT_HOVER
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .hover(|s| s.bg(SOFT_HOVER))
+                .on_press_down(move |e: &PressEvent| {
+                    split_moved.set(false);
+                    split_drag.set(Some((e.page_position.x.0, source_px_now())));
+                })
+                .on_press_up(finish_drag)
+                // 双击热区：恢复默认宽度
+                .on_press(move |e: &PressEvent| {
+                    if e.clicks >= 2 {
+                        split_w.set(None);
+                    }
+                })
+                .child(view().w(px(1.0)).h_full().bg(move || {
+                    if split_drag.get().is_some() {
+                        AdaptiveColor::from(Hsla::from(rgb(VERMILION)))
+                    } else {
+                        theme().border
+                    }
                 }))
         },
     );
@@ -637,7 +727,6 @@ pub fn App() -> impl IntoElement {
     // 点案头空白：放下手里的印、取消选中，并让编辑器失焦（之后方向键才能翻叶）
     let desk = scroll()
         .flex_1()
-        .flex_grow(2.0)
         .min_w(px(0.0))
         .bg(DESK)
         .on_layout(move |b: &Bounds<Points>| {
@@ -655,7 +744,14 @@ pub fn App() -> impl IntoElement {
                 .gap_3()
                 .px_4()
                 .py_4()
+                // 新的一下按下：清掉「刚拖完」标记，之后的 on_press 才是真点空白
+                .on_press_down(move || just_dragged.set(false))
                 .on_press(move || {
+                    // 拖完分栏、鼠标恰好在案头上抬起：不算点空白
+                    if just_dragged.get_untracked() {
+                        just_dragged.set(false);
+                        return;
+                    }
                     ws.update(|w| {
                         w.dismiss_floating();
                     });
@@ -750,13 +846,40 @@ pub fn App() -> impl IntoElement {
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .p_safe_area()
+        // 分栏拖动：整个窗口都听移动与抬起（鼠标快速甩出 7pt 热区也不断拖）
+        .on_mouse_move(move |e: &MouseEvent| {
+            let Some((start_x, start_w)) = split_drag.get_untracked() else {
+                return;
+            };
+            if e.pressed_button.is_none() {
+                // 在窗口外松了手：收尾
+                finish_drag();
+                return;
+            }
+            let want = clamp_source_width(
+                start_w + e.page_position.x.0 - start_x,
+                main_w.get_untracked(),
+            );
+            if split_w.with_untracked(|c| c.is_none_or(|c| (c - want).abs() > 0.5)) {
+                split_moved.set(true);
+                split_w.set(Some(want));
+            }
+        })
+        .on_mouse_up(move |_: &MouseEvent| finish_drag())
         .child(header)
         .child(
             view()
                 .flex_1()
                 .min_h(px(0.0))
                 .flex_row()
+                .on_layout(move |b: &Bounds<Points>| {
+                    let w = b.size.width.0;
+                    if main_w.with_untracked(|m| (m - w).abs() > 0.5) {
+                        main_w.set(w);
+                    }
+                })
                 .child(source_column)
+                .child(split_handle)
                 .child(desk),
         )
         .child(footer)
@@ -1144,12 +1267,54 @@ mod tests {
         let open = fit_scale(733.0, 708.0, paper_w, paper_h, false);
         // 收起源码：案头撑满整个窗口宽
         let focus = fit_scale(1100.0, 708.0, paper_w, paper_h, true);
-        assert!(open <= FIT_MAX_OPEN && focus <= FIT_MAX_FOCUS);
+        assert!(open <= FIT_MAX && focus <= FIT_MAX);
         assert!(focus > open, "focus {focus} should beat open {open}");
         // 放大后依然放得下
         assert!(paper_w * focus <= 1100.0 - DESK_PAD_X + 1e-3);
         assert!(paper_h * focus <= 708.0 - DESK_CHROME_Y + 1e-3);
         assert!(paper_h * open <= 708.0 - DESK_CHROME_Y - DESK_PANEL_ROOM_Y + 1e-3);
+    }
+
+    #[test]
+    fn fit_scale_keeps_growing_with_a_big_window_and_shrinks_back() {
+        let (paper_w, paper_h) = Workspace::sample().paper_size();
+        // 旧版在 1.0 / 1.2 封顶：大屏拉大窗口纸叶就不动了。现在逐档严格变大。
+        let mut last = 0.0;
+        for (w, h) in [
+            (733.0, 708.0),
+            (1000.0, 900.0),
+            (1400.0, 1100.0),
+            (1800.0, 1300.0),
+        ] {
+            let s = fit_scale(w, h, paper_w, paper_h, false);
+            assert!(s > last, "scale {s} at {w}x{h} should beat {last}");
+            last = s;
+        }
+        assert!(
+            last > 1.0,
+            "a big window must scale past the old 1.0 cap, got {last}"
+        );
+        // 放得下：宽高都不溢出案头
+        let s = fit_scale(1800.0, 1300.0, paper_w, paper_h, false);
+        assert!(paper_w * s <= 1800.0 - DESK_PAD_X + 1e-3);
+        assert!(paper_h * s <= 1300.0 - DESK_CHROME_Y - DESK_PANEL_ROOM_Y + 1e-3);
+        // 缩回来就缩回来
+        assert!(fit_scale(733.0, 708.0, paper_w, paper_h, false) < s);
+        // 专注预览同样不封顶
+        assert!(fit_scale(1800.0, 1300.0, paper_w, paper_h, true) > 1.2);
+    }
+
+    #[test]
+    fn fit_scale_is_set_by_the_tighter_of_width_and_height() {
+        let (paper_w, paper_h) = Workspace::sample().paper_size();
+        // 又宽又矮：由高度决定
+        let wide = fit_scale(3000.0, 600.0, paper_w, paper_h, true);
+        assert!((wide - (600.0 - DESK_CHROME_Y) / paper_h).abs() < 1e-4);
+        // 又窄又高：由宽度决定
+        let tall = fit_scale(600.0, 3000.0, paper_w, paper_h, true);
+        assert!((tall - (600.0 - DESK_PAD_X) / paper_w).abs() < 1e-4);
+        // 极端大屏也有天花板
+        assert_eq!(fit_scale(1e6, 1e6, paper_w, paper_h, true), FIT_MAX);
     }
 
     #[test]
@@ -1159,6 +1324,28 @@ mod tests {
         let small = fit_scale(500.0, 500.0, paper_w, paper_h, false);
         assert!(small < big);
         assert_eq!(fit_scale(100.0, 100.0, paper_w, paper_h, false), FIT_MIN);
-        assert!(big <= FIT_MAX_OPEN);
+    }
+
+    #[test]
+    fn source_width_defaults_to_a_third_and_clamps_both_sides() {
+        // 默认：主区宽的 34%，夹在合法区间内
+        assert_eq!(source_width(None, 0.0), SOURCE_FALLBACK_PX);
+        assert_eq!(source_width(Some(500.0), 0.0), 500.0);
+        let w = source_width(None, 1100.0);
+        assert!((w - 1100.0 * SOURCE_DEFAULT_RATIO).abs() < 1e-3);
+        // 拖到最左：不小于 220
+        assert_eq!(clamp_source_width(-50.0, 1100.0), SOURCE_MIN_PX);
+        // 拖到最右：案头至少留 360（含分隔条）
+        let (min, max) = source_bounds(1100.0);
+        assert_eq!(min, SOURCE_MIN_PX);
+        assert_eq!(max, 1100.0 - DESK_MIN_PX - SPLIT_HANDLE_PX);
+        assert_eq!(clamp_source_width(5000.0, 1100.0), max);
+        // 窗口缩小后，之前拖定的宽度随之夹紧，两侧始终可用
+        assert_eq!(source_width(Some(700.0), 500.0), SOURCE_FLOOR_MAX_PX);
+        // 极窄窗口：上限不低于 260，且不小于下限
+        let (min, max) = source_bounds(300.0);
+        assert!(max >= SOURCE_FLOOR_MAX_PX && max >= min);
+        // 窗口变大：同一个拖定宽度不变（只在越界时才夹）
+        assert_eq!(source_width(Some(400.0), 1600.0), 400.0);
     }
 }
