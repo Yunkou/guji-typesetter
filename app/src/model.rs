@@ -210,6 +210,16 @@ impl Preset {
         }
     }
 
+    /// 顶栏分段控件里的短标签。
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Preset::Keben => "刻本",
+            Preset::Modern => "现代",
+            Preset::Annotated => "批校",
+            Preset::Baiwen => "白文",
+        }
+    }
+
     /// 某份样例在这个预设下的排版选项。刻本一律是刻本体例（B4 / C1 同一组）；
     /// 《通鑑》的批校本 / 白文本借用刻本的卷首题、篇题与卷尾题体例；
     /// 《心經》的批校本 / 白文本是 C1 精修版（见 [`xinjing_options`]）。
@@ -625,6 +635,16 @@ impl Workspace {
         } else {
             Some(index)
         };
+    }
+
+    /// 收起印匣：放下手里准备盖的印（已落纸面的印不动）。
+    pub fn disarm(&mut self) {
+        self.armed = None;
+    }
+
+    /// 取消选中纸面上的印（印本身留着）。
+    pub fn deselect(&mut self) {
+        self.selected = None;
     }
 
     /// 当前样例、当前预设的版式。

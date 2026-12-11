@@ -2,37 +2,63 @@
 // headless runner it builds with the crate, and `open(".")` starts the root
 // (`nsh.json` "root").
 //
-// 字形和印章画在 Canvas 上，不进无障碍树；这里验证左文右纸外壳的交互
-// （样例切换、刻本预设、预设切换、翻叶、印匣、编辑重排与报错、编辑器光标 → 纸面定位与自动翻叶）。
+// 字形和印章画在 Canvas 上，不进无障碍树；这里验证 C2 信息架构的外壳交互：
+// 顶栏（样例 / 预设分段、印匣开关、导出）、案头双栏（源文本栏可收起、翻叶在纸叶下）、
+// 上下文印匣与印章检视条（默认零噪音）、底栏（报错优先的定位 + 版式叶数印数）。
 // 坐标、拖章与「点纸面上的字 → 编辑器光标」的命中规则由 `src/model.rs` 的单元测试保证
 // （`app.press` 只能按在控件中心，纸面中心正好是版心 / 列缝，不压字）。
+// 导出用例会真写文件：跑测试时设 `TENGLU_EXPORT_DIR=/tmp/xxx nsh test`，避免覆盖 ~/Documents/Tenglu。
 import { expect, open, test } from "nsh/test";
 
-test("mounts the sample as the ink keben edition on one leaf", async () => {
-  const app = await open(".");
-  expect(app.texts()).toContain("誊录 · Tenglu");
+const STAMP_ACTIONS = ["放大", "缩小", "左倾", "右倾", "撤印", "取消选中"];
+const STAMP_LABELS = ["引首章", "压角章", "落款章"];
+// 默认窗口：与 `src/main.rs` 的 1100×780 一致（headless 默认是 390×844 的手机视口，放不下单行顶栏）
+const launch = () => open(".", { width: 1100, height: 780 });
+const HINT = "点纸面上的字，或在左侧移动光标";
+
+test("mounts the single-row header, the desk and the footer", async () => {
+  const app = await launch();
+  expect(app.texts()).toContain("誊录");
+  for (const label of ["《心經》", "《通鑑・敘》", "《通鑑・卷一》"]) {
+    expect(app.texts()).toContain(label);
+  }
+  for (const label of ["刻本", "批校", "现代", "白文", "印匣", "导出 SVG"]) {
+    expect(app.texts()).toContain(label);
+  }
   await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
   expect(app.texts()).toContain("第 1 / 1 叶");
+  expect(app.texts()).toContain(HINT);
+  expect(app.texts()).toContain("收起源码");
+  expect(app.texts().some((t) => t.startsWith("心經 · "))).toBe(true);
 });
 
-test("switches presets with one press", async () => {
-  const app = await open(".");
-  await app.press("现代整理本");
+test("shows no seal controls until the seal box opens or a seal is selected", async () => {
+  const app = await launch();
+  for (const label of [...STAMP_LABELS, ...STAMP_ACTIONS, "选印", "完成"]) {
+    expect(app.texts()).not.toContain(label);
+  }
+  // 旧版的「定位：」「样例」顶部状态行都不存在了
+  expect(app.texts().some((t) => t.startsWith("定位："))).toBe(false);
+});
+
+test("switches presets with the segmented control", async () => {
+  const app = await launch();
+  await app.press("现代");
   await app.waitFor("现代整理本 · 共 2 叶 · 印 0 方");
-  await app.press("影刻白文本");
+  await app.press("白文");
   await app.waitFor("影刻白文本 · 共 1 叶 · 印 1 方");
-  await app.press("古籍批校本");
+  await app.press("批校");
   await app.waitFor("古籍批校本 · 共 1 叶 · 印 3 方");
   await app.press("刻本");
   await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
 });
 
-test("turns leaves within the book", async () => {
-  const app = await open(".");
+test("turns leaves from under the paper", async () => {
+  const app = await launch();
   // 《心經》刻本只有一叶；现代整理本是两叶
   await app.press("下一叶");
   expect(app.texts()).toContain("第 1 / 1 叶");
-  await app.press("现代整理本");
+  await app.press("现代");
   await app.waitFor("第 1 / 2 叶");
   await app.press("下一叶");
   await app.waitFor("第 2 / 2 叶");
@@ -42,72 +68,166 @@ test("turns leaves within the book", async () => {
   await app.waitFor("第 1 / 2 叶");
 });
 
-test("arms a seal from the stamp box", async () => {
-  const app = await open(".");
+test("opens the seal box, arms a seal and closes it again", async () => {
+  const app = await launch();
+  await app.press("印匣");
+  for (const label of [...STAMP_LABELS, "选印", "完成"]) {
+    expect(app.texts()).toContain(label);
+  }
+  expect(app.texts()).toContain("选一方印，再点纸面落印");
+  // 还没选中纸面上的印：微调条不出现
+  for (const label of STAMP_ACTIONS) {
+    expect(app.texts()).not.toContain(label);
+  }
   await app.press("压角章");
-  await app.waitFor("刻本 · 共 1 叶 · 印 3 方 · 点纸面盖「压角章」");
+  await app.waitFor("点击纸面落印");
   await app.press("压角章");
-  await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
+  await app.waitFor("选一方印，再点纸面落印");
+  await app.press("落款章");
+  await app.waitFor("点击纸面落印");
+  // 「完成」收起面板并放下手里的印
+  await app.press("完成");
+  await app.waitUntil(() => !app.texts().includes("选印"));
+  expect(app.texts()).not.toContain("点击纸面落印");
+  // 点「印匣」也能开合
+  await app.press("印匣");
+  await app.waitFor("选印");
+  await app.press("印匣");
+  await app.waitUntil(() => !app.texts().includes("选印"));
 });
 
-test("relayouts as the source is edited and reports bad markup", async () => {
-  const app = await open(".");
+test("the seal box says so when the preset carries no seals", async () => {
+  const app = await launch();
+  await app.press("现代");
+  await app.waitFor("现代整理本 · 共 2 叶 · 印 0 方");
+  await app.press("印匣");
+  await app.waitFor("当前版式不显示印章，请切到刻本、批校或白文");
+});
+
+test("stamps a seal onto the paper and then adjusts and removes it", async () => {
+  const app = await launch();
+  await app.press("印匣");
+  await app.press("压角章");
+  await app.waitFor("点击纸面落印");
+  // 纸面中心是版心 / 列缝，不压字：落印；新印自动被选中，检视条浮现
+  await app.press("id:paper");
+  await app.waitFor("刻本 · 共 1 叶 · 印 4 方");
+  for (const label of STAMP_ACTIONS) {
+    expect(app.texts()).toContain(label);
+  }
+  expect(app.texts().some((t) => t.startsWith("选中 yajiao-") && t.endsWith("+0.0°"))).toBe(true);
+  expect(app.texts().some((t) => t.includes("1.8 em"))).toBe(true);
+  await app.press("放大");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("2.0 em")));
+  await app.press("缩小");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("1.8 em")));
+  await app.press("右倾");
+  await app.waitUntil(() => app.texts().some((t) => t.endsWith("+2.0°")));
+  await app.press("左倾");
+  await app.press("左倾");
+  await app.waitUntil(() => app.texts().some((t) => t.endsWith("-2.0°")));
+  // 取消选中：条消失，印还在
+  await app.press("取消选中");
+  await app.waitUntil(() => !app.texts().includes("撤印"));
+  await app.waitFor("刻本 · 共 1 叶 · 印 4 方");
+});
+
+test("removes a placed seal from the inspector bar", async () => {
+  const app = await launch();
+  await app.press("印匣");
+  await app.press("落款章");
+  await app.press("id:paper");
+  await app.waitFor("刻本 · 共 1 叶 · 印 4 方");
+  await app.press("撤印");
+  await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
+  await app.waitUntil(() => !app.texts().includes("撤印"));
+});
+
+test("collapses and expands the source column", async () => {
+  const app = await launch();
+  await app.press("收起源码");
+  await app.waitUntil(() => app.texts().includes("展开源码"));
+  expect(app.texts()).not.toContain("收起源码");
+  expect(app.texts().some((t) => t.startsWith("心經 · "))).toBe(false);
+  // 纸面仍在、翻叶与底栏照常
+  await app.press("现代");
+  await app.waitFor("第 1 / 2 叶");
+  await app.press("展开源码");
+  await app.waitUntil(() => app.texts().includes("收起源码"));
+  expect(app.texts()).not.toContain("展开源码");
+  expect(app.texts().some((t) => t.startsWith("心經 · "))).toBe(true);
+});
+
+test("relayouts as the source is edited and reports bad markup in the footer", async () => {
+  const app = await launch();
   await app.type("id:source", "{{");
   await app.waitUntil(() =>
     app.texts().some((t) => t.startsWith("源文本有误（右侧保留上一版）")),
   );
+  // 右侧版式 · 叶数 · 印数照常在
+  expect(app.texts()).toContain("刻本 · 共 1 叶 · 印 3 方");
+});
+
+test("exports the SVGs and reports it in the footer", async () => {
+  const app = await launch();
+  await app.press("导出 SVG");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.startsWith("刻本 · 共 1 叶 · 印 3 方 · 已导出 ")),
+  );
+  // 换版式后反馈清掉
+  await app.press("白文");
+  await app.waitFor("影刻白文本 · 共 1 叶 · 印 1 方");
 });
 
 test("shows the locate hint before the caret moves", async () => {
-  const app = await open(".");
-  expect(app.texts()).toContain("定位：点纸面上的字，或在左侧移动光标");
+  const app = await launch();
+  expect(app.texts()).toContain(HINT);
 });
 
 test("follows the editor caret onto the paper and turns the leaf", async () => {
-  const app = await open(".");
+  const app = await launch();
   // 现代整理本是两叶：点进编辑器，光标跳到文末，最后一个字在第 2 叶，纸面自动翻过去并定位
-  await app.press("现代整理本");
+  await app.press("现代");
   await app.waitFor("第 1 / 2 叶");
   await app.type("id:source", "");
   await app.keyboard.press("mod+down");
   await app.waitFor("第 2 / 2 叶");
-  await app.waitUntil(() =>
-    app.texts().some((t) => t.startsWith("定位：第 2 叶 · ")),
-  );
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("第 2 叶 · ")));
   // 回到文首：翻回第 1 叶
   await app.keyboard.press("mod+up");
   await app.waitFor("第 1 / 2 叶");
-  await app.waitUntil(() =>
-    app.texts().some((t) => t.startsWith("定位：第 1 叶 · ")),
-  );
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("第 1 叶 · ")));
 });
 
 test("pressing blank paper keeps the caret where it was", async () => {
-  const app = await open(".");
+  const app = await launch();
   await app.press("id:paper");
-  expect(app.texts()).toContain("定位：点纸面上的字，或在左侧移动光标");
+  expect(app.texts()).toContain(HINT);
 });
 
 test("switches to the Tongjian samples and opens them as the keben edition", async () => {
-  const app = await open(".");
+  const app = await launch();
   await app.press("《通鑑・敘》");
   await app.waitFor("刻本 · 共 2 叶 · 印 3 方");
   expect(app.texts()).toContain("第 1 / 2 叶");
+  expect(app.texts().some((t) => t.startsWith("通鑑紀事本末敘 · "))).toBe(true);
   await app.press("《通鑑・卷一》");
   await app.waitFor("刻本 · 共 2 叶 · 印 3 方");
+  expect(app.texts().some((t) => t.startsWith("通鑑紀事本末卷一 · "))).toBe(true);
   await app.press("《心經》");
   await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
+  expect(app.texts().some((t) => t.startsWith("心經 · "))).toBe(true);
 });
 
 test("compares one Tongjian text across all four presets", async () => {
-  const app = await open(".");
+  const app = await launch();
   await app.press("《通鑑・敘》");
   await app.waitFor("刻本 · 共 2 叶 · 印 3 方");
-  await app.press("影刻白文本");
+  await app.press("白文");
   await app.waitFor("影刻白文本 · 共 2 叶 · 印 0 方");
-  await app.press("古籍批校本");
+  await app.press("批校");
   await app.waitFor("古籍批校本 · 共 2 叶 · 印 3 方");
-  await app.press("现代整理本");
+  await app.press("现代");
   await app.waitUntil(() =>
     app.texts().some((t) => t.startsWith("现代整理本 · 共 ") && t.endsWith("印 0 方")),
   );
@@ -115,30 +235,30 @@ test("compares one Tongjian text across all four presets", async () => {
   await app.waitFor("刻本 · 共 2 叶 · 印 3 方");
 });
 
-test("turns Tongjian leaves and arms a seal there", async () => {
-  const app = await open(".");
+test("turns Tongjian leaves and arms a seal there, and switching samples puts the seal down", async () => {
+  const app = await launch();
   await app.press("《通鑑・卷一》");
   await app.waitFor("刻本 · 共 2 叶 · 印 3 方");
   await app.press("下一叶");
   await app.waitFor("第 2 / 2 叶");
+  await app.press("印匣");
   await app.press("落款章");
-  await app.waitFor("刻本 · 共 2 叶 · 印 3 方 · 点纸面盖「落款章」");
-  // 切样例：回到第 1 叶、印匣放下
+  await app.waitFor("点击纸面落印");
+  // 切样例：回到第 1 叶、手里的印放下（印匣面板还开着，提示回到「选一方印」）
   await app.press("《通鑑・敘》");
   await app.waitFor("刻本 · 共 2 叶 · 印 3 方");
   expect(app.texts()).toContain("第 1 / 2 叶");
+  await app.waitFor("选一方印，再点纸面落印");
 });
 
 test("loads the new sample into the editor and follows its caret", async () => {
-  const app = await open(".");
+  const app = await launch();
   await app.press("《通鑑・卷一》");
   await app.waitFor("刻本 · 共 2 叶 · 印 3 方");
   await app.type("id:source", "");
   await app.keyboard.press("mod+down");
   await app.waitFor("第 2 / 2 叶");
-  await app.waitUntil(() =>
-    app.texts().some((t) => t.startsWith("定位：第 2 叶 · ")),
-  );
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("第 2 叶 · ")));
   await app.keyboard.press("mod+up");
   await app.waitFor("第 1 / 2 叶");
 });
