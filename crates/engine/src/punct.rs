@@ -5,7 +5,7 @@
 /// 标点模式，三选一、互斥。对齐 luatex-cn 的 `punct-mode`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PunctMode {
-    /// 现代全角标点，占格。（挤压和禁则还没做）
+    /// 现代全角标点，占格。整叶文档排版（`BookSpec::layout_document`）做避头尾与挤压。
     #[default]
     Normal,
     /// 句读：标点不占格，在前一个字的右下角画圈或点。
@@ -37,6 +37,29 @@ pub fn classify(ch: char) -> Class {
         '“' | '‘' | '「' | '『' | '（' | '〈' | '《' | '【' | '〔' | '”' | '’' | '」' | '』'
         | '）' | '〉' | '》' | '】' | '〕' => Class::Pair,
         _ => Class::Text,
+    }
+}
+
+/// 标点在竖排字格里的墨迹位置，决定挤压与避头尾。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PunctShape {
+    /// 开始类（`「『《（〈【〔“‘`）：墨迹在下半格；不得留在列尾
+    Opening,
+    /// 结束类（`。，、；：！？」』》）〉】〕”’`）：墨迹在上半格；不得落在列首
+    Closing,
+    /// 其余（正文字、`—` `…` `·` 等）
+    Other,
+}
+
+/// 按源字符（非竖排替代形）判断标点形状。
+pub fn punct_shape(ch: char) -> PunctShape {
+    match ch {
+        '。' | '，' | '、' | '；' | '：' | '！' | '？' | '）' | '》' | '」' | '』' | '】'
+        | '〉' | '”' | '’' | '〕' => PunctShape::Closing,
+        '（' | '「' | '『' | '【' | '《' | '〈' | '“' | '‘' | '〔' => {
+            PunctShape::Opening
+        }
+        _ => PunctShape::Other,
     }
 }
 
@@ -95,6 +118,17 @@ mod tests {
     fn brackets_are_pairs_not_marks() {
         assert_eq!(classify('「'), Class::Pair);
         assert_eq!(classify('》'), Class::Pair);
+    }
+
+    #[test]
+    fn shapes_split_opening_and_closing_punctuation() {
+        assert_eq!(punct_shape('。'), PunctShape::Closing);
+        assert_eq!(punct_shape('」'), PunctShape::Closing);
+        assert_eq!(punct_shape('：'), PunctShape::Closing);
+        assert_eq!(punct_shape('「'), PunctShape::Opening);
+        assert_eq!(punct_shape('《'), PunctShape::Opening);
+        assert_eq!(punct_shape('—'), PunctShape::Other);
+        assert_eq!(punct_shape('天'), PunctShape::Other);
     }
 
     #[test]

@@ -197,13 +197,21 @@ fn paint(page: &DisplayList, grid: &VerticalGrid, cursor: usize, pending: &str) 
         .font(&format!("{size}px '{}'", SERIF.family))
         .text_baseline(CanvasTextBaseline::Middle);
 
+    let mut current = size;
     for item in &page.items {
         painter = match item {
-            Item::Glyph(glyph) => fill_with(painter, glyph.color).fill_text(
-                &glyph.ch.to_string(),
-                flip_x(glyph.origin.x + glyph.size),
-                glyph.origin.y + glyph.size / 2.0,
-            ),
+            Item::Glyph(glyph) => {
+                // 夹注、校改旁注是小字：字号随字形走
+                if glyph.size != current {
+                    current = glyph.size;
+                    painter = painter.font(&format!("{current}px '{}'", SERIF.family));
+                }
+                fill_with(painter, glyph.color).fill_text(
+                    &glyph.ch.to_string(),
+                    flip_x(glyph.origin.x + glyph.size),
+                    glyph.origin.y + glyph.size / 2.0,
+                )
+            }
             Item::Stroke(stroke) => {
                 let path = painter
                     .begin_path()

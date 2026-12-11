@@ -121,12 +121,18 @@ pub(crate) fn flow(source: &str, mode: PunctMode, rows: usize) -> Vec<Placed> {
                 // 成对标点在句读模式下直接消失
                 Class::Pair => {}
                 // 标记不占格：挂在最近一个字上。全文开头没有锚字，就丢掉。
+                // 同一锚字上连续的句读只留一个，句（空心）压过读（实心）。
                 Class::Ju | Class::Dou => {
-                    if let Some(anchor) = last_glyph {
-                        placed.push(Placed::Mark {
-                            anchor,
-                            filled: class == Class::Dou,
-                        });
+                    let Some(anchor) = last_glyph else { continue };
+                    let filled = class == Class::Dou;
+                    match placed.last_mut() {
+                        Some(Placed::Mark {
+                            anchor: prev,
+                            filled: prev_filled,
+                        }) if *prev == anchor => {
+                            *prev_filled &= filled;
+                        }
+                        _ => placed.push(Placed::Mark { anchor, filled }),
                     }
                 }
                 Class::Text => {
@@ -317,6 +323,21 @@ mod tests {
         let mark = page.marks().next().unwrap();
         assert!((mark.center.x - 2.5).abs() < 1e-3);
         assert!((mark.center.y - 7.2).abs() < 1e-3);
+    }
+
+    #[test]
+    fn consecutive_judou_on_one_anchor_keep_a_single_mark() {
+        // 「！？」都是句：只留一个空心圈
+        let page = grid(2, 4).layout_punct("天！？", PunctMode::Judou);
+        assert_eq!(page.marks().count(), 1);
+        // 读后接句：句压过读
+        let page = grid(2, 4).layout_punct("天，。地", PunctMode::Judou);
+        let marks: Vec<_> = page.marks().collect();
+        assert_eq!(marks.len(), 1);
+        assert!(!marks[0].filled);
+        // 句后接读：仍是句
+        let page = grid(2, 4).layout_punct("天。，", PunctMode::Judou);
+        assert!(!page.marks().next().unwrap().filled);
     }
 
     #[test]

@@ -254,7 +254,7 @@ impl BookSpec {
     }
 
     /// 第 `half` 个半叶（0 = 右/前叶）的右缘 x。
-    fn half_right(&self, half: usize) -> f32 {
+    pub(crate) fn half_right(&self, half: usize) -> f32 {
         self.ruling.insets().0 + half as f32 * (self.half_width() + self.banxin_width())
     }
 

@@ -31,67 +31,52 @@
     <text x="412.6" y="288.964" font-size="28.8">心</text>
     <text x="412.6" y="317.764" font-size="28.8">經</text>
     <text x="412.6" y="579.364" font-size="28.8">二</text>
-    <text x="740.35" y="170.5" font-size="30">苦</text>
+    <text x="740.35" y="170.5" font-size="30">咒</text>
     <circle cx="747.85" cy="165.7" r="3.6" fill="#c0392b"/>
-    <text x="740.35" y="200.5" font-size="30">真</text>
-    <text x="740.35" y="230.5" font-size="30">實</text>
-    <text x="740.35" y="260.5" font-size="30">不</text>
-    <text x="740.35" y="290.5" font-size="30">虛</text>
-    <circle cx="747.85" cy="285.7" r="3.6" fill="none" stroke="#c0392b" stroke-width="1.26"/>
-    <text x="740.35" y="320.5" font-size="30">故</text>
-    <text x="740.35" y="350.5" font-size="30">說</text>
-    <text x="740.35" y="380.5" font-size="30">般</text>
-    <text x="740.35" y="410.5" font-size="30">若</text>
+    <text x="740.35" y="200.5" font-size="30">即</text>
+    <text x="740.35" y="230.5" font-size="30">說</text>
+    <text x="740.35" y="260.5" font-size="30">咒</text>
+    <text x="740.35" y="290.5" font-size="30">曰</text>
+    <circle cx="747.85" cy="285.7" r="3.6" fill="#c0392b"/>
+    <text x="740.35" y="320.5" font-size="30">揭</text>
+    <text x="740.35" y="350.5" font-size="30">帝</text>
+    <circle cx="728.35" cy="327.1" r="2.1" fill="#c0392b"/>
+    <text x="760.6" y="344.23" font-size="13.5" fill="#c0392b">諦</text>
+    <text x="740.35" y="380.5" font-size="30">揭</text>
+    <text x="740.35" y="410.5" font-size="30">帝</text>
+    <circle cx="728.35" cy="387.1" r="2.1" fill="#c0392b"/>
+    <text x="760.6" y="404.23" font-size="13.5" fill="#c0392b">諦</text>
+    <circle cx="747.85" cy="405.7" r="3.6" fill="#c0392b"/>
     <text x="740.35" y="440.5" font-size="30">波</text>
     <text x="740.35" y="470.5" font-size="30">羅</text>
-    <text x="740.35" y="500.5" font-size="30">蜜</text>
-    <text x="740.35" y="530.5" font-size="30">多</text>
-    <text x="740.35" y="560.5" font-size="30">咒</text>
-    <circle cx="747.85" cy="555.7" r="3.6" fill="#c0392b"/>
-    <text x="740.35" y="590.5" font-size="30">即</text>
-    <text x="740.35" y="620.5" font-size="30">說</text>
-    <text x="699.85" y="170.5" font-size="30">咒</text>
-    <text x="699.85" y="200.5" font-size="30">曰</text>
+    <text x="740.35" y="500.5" font-size="30">揭</text>
+    <text x="740.35" y="530.5" font-size="30">諦</text>
+    <circle cx="747.85" cy="525.7" r="3.6" fill="#c0392b"/>
+    <text x="740.35" y="560.5" font-size="30">波</text>
+    <text x="740.35" y="590.5" font-size="30">羅</text>
+    <text x="740.35" y="620.5" font-size="30">僧</text>
+    <text x="699.85" y="170.5" font-size="30">揭</text>
+    <text x="699.85" y="200.5" font-size="30">諦</text>
     <circle cx="707.35" cy="195.7" r="3.6" fill="#c0392b"/>
-    <text x="699.85" y="230.5" font-size="30">揭</text>
-    <text x="699.85" y="260.5" font-size="30">諦</text>
-    <text x="699.85" y="290.5" font-size="30">揭</text>
-    <text x="699.85" y="320.5" font-size="30">諦</text>
-    <circle cx="707.35" cy="315.7" r="3.6" fill="#c0392b"/>
-    <text x="699.85" y="350.5" font-size="30">波</text>
-    <text x="699.85" y="380.5" font-size="30">羅</text>
-    <text x="699.85" y="410.5" font-size="30">揭</text>
-    <text x="699.85" y="440.5" font-size="30">諦</text>
-    <circle cx="707.35" cy="435.7" r="3.6" fill="#c0392b"/>
-    <text x="699.85" y="470.5" font-size="30">波</text>
-    <text x="699.85" y="500.5" font-size="30">羅</text>
-    <text x="699.85" y="530.5" font-size="30">僧</text>
-    <text x="699.85" y="560.5" font-size="30">揭</text>
-    <text x="699.85" y="590.5" font-size="30">諦</text>
-    <circle cx="707.35" cy="585.7" r="3.6" fill="#c0392b"/>
-    <text x="699.85" y="620.5" font-size="30">菩</text>
-    <text x="659.35" y="170.5" font-size="30">提</text>
-    <text x="659.35" y="200.5" font-size="30">薩</text>
-    <text x="659.35" y="230.5" font-size="30">婆</text>
-    <text x="659.35" y="260.5" font-size="30">訶</text>
-    <circle cx="666.85" cy="255.7" r="3.6" fill="none" stroke="#c0392b" stroke-width="1.26"/>
-    <text x="618.85" y="170.5" font-size="30">　</text>
-    <text x="618.85" y="200.5" font-size="30">　</text>
-    <text x="618.85" y="230.5" font-size="30">　</text>
-    <text x="618.85" y="260.5" font-size="30">　</text>
-    <text x="618.85" y="290.5" font-size="30">歲</text>
-    <text x="618.85" y="320.5" font-size="30">在</text>
-    <text x="618.85" y="350.5" font-size="30">丙</text>
-    <text x="618.85" y="380.5" font-size="30">午</text>
-    <text x="618.85" y="410.5" font-size="30">冬</text>
-    <text x="618.85" y="440.5" font-size="30">月</text>
-    <circle cx="626.35" cy="435.7" r="3.6" fill="#c0392b"/>
-    <text x="618.85" y="470.5" font-size="30">謄</text>
-    <text x="618.85" y="500.5" font-size="30">錄</text>
-    <text x="618.85" y="530.5" font-size="30">樣</text>
-    <text x="618.85" y="560.5" font-size="30">本</text>
-    <text x="618.85" y="590.5" font-size="30">敬</text>
-    <text x="618.85" y="620.5" font-size="30">書</text>
-    <circle cx="626.35" cy="615.7" r="3.6" fill="none" stroke="#c0392b" stroke-width="1.26"/>
+    <text x="699.85" y="230.5" font-size="30">菩</text>
+    <text x="699.85" y="260.5" font-size="30">提</text>
+    <text x="699.85" y="290.5" font-size="30">薩</text>
+    <text x="699.85" y="320.5" font-size="30">婆</text>
+    <text x="699.85" y="350.5" font-size="30">訶</text>
+    <circle cx="707.35" cy="345.7" r="3.6" fill="none" stroke="#c0392b" stroke-width="1.26"/>
+    <text x="659.35" y="290.5" font-size="30">歲</text>
+    <text x="659.35" y="320.5" font-size="30">在</text>
+    <text x="659.35" y="350.5" font-size="30">丙</text>
+    <text x="659.35" y="380.5" font-size="30">午</text>
+    <text x="659.35" y="410.5" font-size="30">冬</text>
+    <text x="659.35" y="440.5" font-size="30">月</text>
+    <circle cx="666.85" cy="435.7" r="3.6" fill="#c0392b"/>
+    <text x="659.35" y="470.5" font-size="30">謄</text>
+    <text x="659.35" y="500.5" font-size="30">錄</text>
+    <text x="659.35" y="530.5" font-size="30">樣</text>
+    <text x="659.35" y="560.5" font-size="30">本</text>
+    <text x="659.35" y="590.5" font-size="30">敬</text>
+    <text x="659.35" y="620.5" font-size="30">書</text>
+    <circle cx="666.85" cy="615.7" r="3.6" fill="none" stroke="#c0392b" stroke-width="1.26"/>
   </g>
 </svg>

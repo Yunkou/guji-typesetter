@@ -91,3 +91,53 @@ fn sidecar_references_the_anchor_the_source_defines() {
     assert!(sidecar.contains(r#""anchor": "落款""#));
     assert!(sidecar.contains(r#""source": "xinjing.txt""#));
 }
+
+// —— 阶段 2：整书排版 ——
+
+use guji_engine::{BanxinSpec, BookSpec, LayoutOptions, PageSpec, PunctMode, RevisionMode};
+
+fn book() -> BookSpec {
+    BookSpec::new(PageSpec::new(8, 16, 30.0).with_column_pitch_em(1.35))
+        .spread(BanxinSpec::new(48.0, "心經"))
+}
+
+fn body_chars(pages: &[guji_engine::DisplayList]) -> String {
+    pages
+        .iter()
+        .flat_map(|p| p.glyphs().filter(|g| g.size == 30.0).map(|g| g.ch))
+        .collect()
+}
+
+#[test]
+fn clean_judou_document_keeps_every_body_character() {
+    let opts = LayoutOptions::new(PunctMode::Judou).run_on();
+    let pages = book().layout_document(&doc(), &opts);
+    let text = body_chars(&pages);
+    let body: String = CANON
+        .chars()
+        .filter(|c| classify(*c) == Class::Text)
+        .collect();
+    // 卷首题 + 正文 + 落款
+    assert!(text.starts_with("般若波羅蜜多心經觀自在菩薩"));
+    assert!(text.contains(&body), "正文缺字");
+    assert!(text.ends_with("歲在丙午冬月謄錄樣本敬書"));
+}
+
+#[test]
+fn annotated_document_shows_base_readings_and_no_overlapping_marks() {
+    let opts = LayoutOptions::new(PunctMode::Judou)
+        .with_revision(RevisionMode::Annotated)
+        .run_on();
+    let pages = book().layout_document(&doc(), &opts);
+    let text = body_chars(&pages);
+    assert!(text.contains("心無挂礙") && text.contains("揭帝揭帝"));
+    assert!(text.contains("皆空一切苦厄"), "增补字不占正文格");
+    for page in &pages {
+        let marks: Vec<_> = page.marks().collect();
+        for (i, a) in marks.iter().enumerate() {
+            for b in &marks[i + 1..] {
+                assert!(a.center != b.center, "两个标记重叠于 {:?}", a.center);
+            }
+        }
+    }
+}

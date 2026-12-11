@@ -51,14 +51,16 @@
 校改本身不含样式，呈现由侧车的预设决定：
 
 - `revision: "revised"`（净本）：只用改后的字。
-- `revision: "marked"`（校改本）：原字旁加朱点，改字小字写在旁边。
+- `revision: "marked"`（校改本）：原字旁加朱点，改字小字写在旁边。引擎里是 `RevisionMode::Annotated`：
+  替换在原字左上加朱点、改字 0.45em 朱色小字落在原字右侧界行上；删除在原字上画朱色删除线；
+  增补不占正文格，在字缝右侧画朱色小三角并写朱色小字。`"revised"` 对应 `RevisionMode::Clean`。
 - 取底本原字（`Original`）用于对照与导出校勘记。
 
 ### 解析 API
 
 `guji_engine::parse(&str) -> Result<Document, ParseError>`（`crates/engine/src/source.rs`）。
 `Document::body_text(RevisionView)` 取只含正文的纯文本，供当前的网格排版使用；
-夹注折行、批注避让等排版语义由后续阶段接入。
+整书排版直接吃 `Document`：`BookSpec::layout_document(&Document, &LayoutOptions)`（见「与引擎的关系」）。
 
 ---
 
@@ -152,4 +154,10 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 引擎只产出 `DisplayList`。整叶排版 `BookSpec::layout(text, mode) -> Vec<DisplayList>` 每页一份，
 原点在**版框外缘右上角**（与 `overlays` 的 `"origin": "frame"` 一致），`DisplayList::size` 是含版框的页面尺寸；
 天头、地脚、左右留白（`margins_mm`）由渲染器加在外面。正文里的 `\n` 是强制换列（排版层用，不是源文本语法）。
+**直接排文档**（阶段 2）：`BookSpec::layout_document(&doc, &LayoutOptions { punct, revision, paragraph_breaks, colophon_indent })`
+返回每页显示列表；`place_document` 另外返回 `{锚:名}` 的落点与批注锚字的字格（批注阶段 3 才画）。块的排法：
+卷首题另起一列从顶格排；只含夹注的段落是署名行，紧跟卷首题且放得下时与题同列、底端对齐；
+正文段落默认每段另起一列（`run_on()` 接排）；落款另起一列低 `colophon_indent`（默认 4）格，续列同样缩进。
+行内规则（句读去重、避头尾、标点挤压、双行夹注均分与跨列续排、校改两种呈现）写在 `crates/engine/src/layout.rs` 模块文档里，由同文件单测钉住。
+
 显示列表里的颜色是语义色 `Color::{Ink, Vermilion, Muted}`，色值由渲染器决定。阶段 4 会给它加 `Item::Stamp`；侧车只提供参数，不承载排版结果。

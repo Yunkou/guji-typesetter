@@ -119,3 +119,65 @@ fn every_leaf_svg_has_frame_fishtails_title_and_its_leaf_number() {
         );
     }
 }
+
+// —— 阶段 2：直接排 Document ——
+
+use guji_engine::{LayoutOptions, RevisionMode};
+
+fn doc() -> guji_engine::Document {
+    parse(&std::fs::read_to_string(SAMPLE).unwrap()).unwrap()
+}
+
+#[test]
+fn annotated_document_svg_has_small_jiazhu_and_vermilion_corrections() {
+    let options = LayoutOptions::new(PunctMode::Judou)
+        .with_revision(RevisionMode::Annotated)
+        .run_on();
+    let pages = book().layout_document(&doc(), &options);
+    let svgs = render_pages(
+        &pages,
+        &SvgOptions::new(0.0, 0.0).with_margins(Margins::uniform(30.0)),
+    );
+    let all = svgs.concat();
+    // 夹注小字 0.46em = 13.8，校改旁注 0.45em = 13.5（朱色）
+    assert!(all.contains(r#"font-size="13.8">即</text>"#), "缺夹注小字");
+    assert!(all.contains(r##"font-size="13.5" fill="#c0392b">諦</text>"##));
+    assert!(all.contains(r##"font-size="13.5" fill="#c0392b">度</text>"##));
+    // 增补的补字三角是朱色多边形
+    assert!(all.contains(r##"<polygon"##) && all.matches("#c0392b").count() > 60);
+    for svg in &svgs {
+        assert_eq!(
+            svg.matches("<text ").count(),
+            svg.matches("</text>").count()
+        );
+    }
+}
+
+#[test]
+fn modern_document_never_starts_a_column_with_closing_punctuation() {
+    let options = LayoutOptions::new(PunctMode::Normal).run_on();
+    let pages = book().layout_document(&doc(), &options);
+    let closing = "︒︐︑︓︔︕︖﹂﹄︾︶";
+    let opening = "﹁﹃︽︵";
+    for page in &pages {
+        let mut columns: std::collections::BTreeMap<i64, Vec<&guji_engine::Glyph>> =
+            Default::default();
+        for g in page.glyphs().filter(|g| g.size == 30.0) {
+            columns
+                .entry((g.origin.x * 10.0).round() as i64)
+                .or_default()
+                .push(g);
+        }
+        for col in columns.values_mut() {
+            col.sort_by(|a, b| a.origin.y.total_cmp(&b.origin.y));
+            assert!(!closing.contains(col[0].ch), "列首是 {}", col[0].ch);
+            assert!(!opening.contains(col.last().unwrap().ch), "列尾是开引号");
+        }
+    }
+    // 不丢字：所有正文字（含标点）都在
+    let n: usize = pages
+        .iter()
+        .map(|p| p.glyphs().filter(|g| g.size == 30.0).count())
+        .sum();
+    assert!(n > 300, "{n}");
+}
