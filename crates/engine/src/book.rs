@@ -160,6 +160,26 @@ pub enum FishtailStyle {
     Black,
     /// 白鱼尾：只勾轮廓
     White,
+    /// 扁平轻量黑鱼尾：实心，但只有黑鱼尾约六成高、缺口浅而窄，不抢正文视觉
+    Flat,
+}
+
+impl FishtailStyle {
+    /// 鱼尾高度占版心宽的比例。
+    pub fn height_ratio(self) -> f32 {
+        match self {
+            FishtailStyle::Black | FishtailStyle::White => FISHTAIL_HEIGHT,
+            FishtailStyle::Flat => FLAT_FISHTAIL_HEIGHT,
+        }
+    }
+
+    /// 分叉缺口深度占鱼尾高度的比例。
+    pub fn notch_ratio(self) -> f32 {
+        match self {
+            FishtailStyle::Black | FishtailStyle::White => FISHTAIL_NOTCH,
+            FishtailStyle::Flat => FLAT_FISHTAIL_NOTCH,
+        }
+    }
 }
 
 /// 版心（中缝）。上下各一只鱼尾即「双鱼尾」。
@@ -177,6 +197,19 @@ pub struct BanxinSpec {
     pub title_size: f32,
     /// 是否在下鱼尾之下印汉字叶码
     pub leaf_number: bool,
+    /// 鱼尾颜色。`None` 跟版框色（旧版行为）；三段式版心用 [`Color::Ink`]，深绛框里的鱼尾仍是墨黑
+    pub fishtail_color: Option<Color>,
+    /// 上、下鱼尾顶边 / 底边在版框内高中的位置（自上而下的比例）
+    pub upper_at: f32,
+    pub lower_at: f32,
+    /// 上鱼尾上方的短栏题（如书名简称）。`None` 留白
+    pub top_label: Option<String>,
+    /// 下鱼尾下方、叶码之上的总书名。`None` 不印
+    pub book_title: Option<String>,
+    /// 短栏题与总书名的字号
+    pub label_size: f32,
+    /// 叶码字号。`None` 同 `title_size`（旧版行为）；给了就按「小号叶码」排在总书名之后
+    pub leaf_size: Option<f32>,
 }
 
 impl BanxinSpec {
@@ -189,7 +222,59 @@ impl BanxinSpec {
             title: title.to_owned(),
             title_size: 0.6 * width,
             leaf_number: true,
+            fishtail_color: None,
+            upper_at: UPPER_FISHTAIL_AT,
+            lower_at: LOWER_FISHTAIL_AT,
+            top_label: None,
+            book_title: None,
+            label_size: 0.42 * width,
+            leaf_size: None,
         }
+    }
+
+    /// 三段式版心：上鱼尾之上留白（或放短栏题）、两鱼尾之间印卷名 / 篇名、
+    /// 下鱼尾之下印总书名（可选）与小号叶码；两只扁平墨黑鱼尾。
+    pub fn three_section(width: f32, title: &str) -> Self {
+        Self {
+            upper: Some(FishtailStyle::Flat),
+            lower: Some(FishtailStyle::Flat),
+            fishtail_color: Some(Color::Ink),
+            upper_at: 0.20,
+            lower_at: 0.72,
+            leaf_size: Some(0.5 * width),
+            ..Self::new(width, title)
+        }
+    }
+
+    /// 上鱼尾上方的短栏题。
+    pub fn with_top_label(mut self, label: &str) -> Self {
+        self.top_label = Some(label.to_owned());
+        self
+    }
+
+    /// 下鱼尾下方的总书名。
+    pub fn with_book_title(mut self, title: &str) -> Self {
+        self.book_title = Some(title.to_owned());
+        self
+    }
+
+    /// 单独指定鱼尾颜色。
+    pub fn with_fishtail_color(mut self, color: Color) -> Self {
+        self.fishtail_color = Some(color);
+        self
+    }
+
+    /// 小号叶码的字号。
+    pub fn with_leaf_size(mut self, size: f32) -> Self {
+        self.leaf_size = Some(size);
+        self
+    }
+
+    /// 上、下鱼尾在版框内高中的位置（自上而下的比例）。
+    pub fn with_fishtail_positions(mut self, upper_at: f32, lower_at: f32) -> Self {
+        self.upper_at = upper_at;
+        self.lower_at = lower_at;
+        self
     }
 
     pub fn with_fishtails(
@@ -216,6 +301,9 @@ pub enum LeafLayout {
 /// 鱼尾高度占版心宽的比例；分叉深度占鱼尾高度的比例。
 const FISHTAIL_HEIGHT: f32 = 0.55;
 const FISHTAIL_NOTCH: f32 = 0.5;
+/// 扁平鱼尾：高度占版心宽的比例、缺口占高度的比例。
+const FLAT_FISHTAIL_HEIGHT: f32 = 0.3;
+const FLAT_FISHTAIL_NOTCH: f32 = 0.45;
 /// 上鱼尾顶边、下鱼尾底边在版框内高中的位置（自上而下的比例）。
 const UPPER_FISHTAIL_AT: f32 = 0.18;
 const LOWER_FISHTAIL_AT: f32 = 0.82;
@@ -440,13 +528,17 @@ impl BookSpec {
             line(list, (x, inset_v), (x, h - inset_v), r.line_width, color);
         }
 
-        let tail_h = FISHTAIL_HEIGHT * banxin.width;
-        let notch = FISHTAIL_NOTCH * tail_h;
-        let upper_top = inset_v + UPPER_FISHTAIL_AT * content_h;
-        let lower_bottom = inset_v + LOWER_FISHTAIL_AT * content_h;
+        let tail_color = banxin.fishtail_color.unwrap_or(color);
+        let upper_top = inset_v + banxin.upper_at * content_h;
+        let lower_bottom = inset_v + banxin.lower_at * content_h;
+        // 两只鱼尾可以是不同样式（扁平 / 黑），各自取高与缺口
+        let tail_h_of = |style: FishtailStyle| style.height_ratio() * banxin.width;
+        let upper_h = banxin.upper.map_or(0.0, tail_h_of);
 
         if let Some(style) = banxin.upper {
             // 平边在上，分叉朝下
+            let tail_h = tail_h_of(style);
+            let notch = style.notch_ratio() * tail_h;
             let pts = [
                 (right, upper_top),
                 (left, upper_top),
@@ -454,11 +546,17 @@ impl BookSpec {
                 (mid, upper_top + tail_h - notch),
                 (right, upper_top + tail_h),
             ];
-            list.items
-                .push(Item::Polygon(fishtail(&pts, style, color, r.line_width)));
+            list.items.push(Item::Polygon(fishtail(
+                &pts,
+                style,
+                tail_color,
+                r.line_width,
+            )));
         }
         if let Some(style) = banxin.lower {
             // 平边在下，分叉朝上
+            let tail_h = tail_h_of(style);
+            let notch = style.notch_ratio() * tail_h;
             let pts = [
                 (right, lower_bottom),
                 (left, lower_bottom),
@@ -466,28 +564,56 @@ impl BookSpec {
                 (mid, lower_bottom - tail_h + notch),
                 (right, lower_bottom - tail_h),
             ];
-            list.items
-                .push(Item::Polygon(fishtail(&pts, style, color, r.line_width)));
+            list.items.push(Item::Polygon(fishtail(
+                &pts,
+                style,
+                tail_color,
+                r.line_width,
+            )));
         }
 
-        let ts = banxin.title_size;
-        let glyph_x = right + (banxin.width - ts) / 2.0;
-        let column = |text: &str, top: f32, list: &mut DisplayList| {
+        let column = |text: &str, top: f32, size: f32, list: &mut DisplayList| -> f32 {
+            let x = right + (banxin.width - size) / 2.0;
+            let mut n = 0;
             for (k, ch) in text.chars().enumerate() {
-                list.items.push(Item::Glyph(Glyph::new(
-                    ch,
-                    Point {
-                        x: glyph_x,
-                        y: top + k as f32 * ts,
-                    },
-                    ts,
-                )));
+                let y = top + k as f32 * size;
+                list.items
+                    .push(Item::Glyph(Glyph::new(ch, Point { x, y }, size)));
+                n = k + 1;
             }
+            top + n as f32 * size
         };
-        let title_top = upper_top + if banxin.upper.is_some() { tail_h } else { 0.0 } + 0.4 * ts;
-        column(&banxin.title, title_top, list);
+        let ts = banxin.title_size;
+        // 上段：短栏题自版框顶端往下排，不压上鱼尾
+        if let Some(label) = &banxin.top_label {
+            column(
+                label,
+                inset_v + 0.4 * banxin.label_size,
+                banxin.label_size,
+                list,
+            );
+        }
+        // 中段：书名 / 篇名，排在上鱼尾之下
+        let title_top = upper_top + upper_h + 0.4 * ts;
+        column(&banxin.title, title_top, ts, list);
+        // 下段：总书名，再小号叶码（没给 `leaf_size` 时是旧版：叶码同书名字号、紧贴下鱼尾）
+        let ls = banxin.leaf_size.unwrap_or(ts);
+        let mut below = lower_bottom
+            + if banxin.leaf_size.is_some() {
+                0.5 * ls
+            } else {
+                0.4 * ts
+            };
+        if let Some(book) = &banxin.book_title {
+            below = column(
+                book,
+                lower_bottom + 0.5 * banxin.label_size,
+                banxin.label_size,
+                list,
+            ) + 0.6 * ls;
+        }
         if banxin.leaf_number {
-            column(&hanzi_numeral(leaf), lower_bottom + 0.4 * ts, list);
+            column(&hanzi_numeral(leaf), below, ls, list);
         }
     }
 }
@@ -496,11 +622,11 @@ fn fishtail(pts: &[(f32, f32)], style: FishtailStyle, color: Color, width: f32) 
     Polygon {
         points: pts.iter().map(|&(x, y)| Point { x, y }).collect(),
         fill: match style {
-            FishtailStyle::Black => Some(color),
+            FishtailStyle::Black | FishtailStyle::Flat => Some(color),
             FishtailStyle::White => None,
         },
         stroke: match style {
-            FishtailStyle::Black => None,
+            FishtailStyle::Black | FishtailStyle::Flat => None,
             FishtailStyle::White => Some((color, width)),
         },
     }
@@ -1025,5 +1151,114 @@ mod tests {
         let glyphs: Vec<_> = pages[0].glyphs().filter(|g| g.size == 10.0).collect();
         // 第二列右缘 6 + 12，居中 +1
         assert_eq!(glyphs[1].origin, Point { x: 19.0, y: 8.0 });
+    }
+    // ---- 阶段 B2：扁平鱼尾与三段式版心 ----
+
+    fn tall_spread(banxin: BanxinSpec) -> BookSpec {
+        BookSpec::new(PageSpec::new(3, 16, 10.0).with_column_pitch(12.0))
+            .with_ruling(ruling().with_frame_color(Color::Crimson))
+            .with_padding(2.0)
+            .spread(banxin)
+    }
+
+    #[test]
+    fn legacy_banxin_defaults_are_unchanged() {
+        let b = BanxinSpec::new(16.0, "心經");
+        assert_eq!(
+            (b.upper, b.lower),
+            (Some(FishtailStyle::Black), Some(FishtailStyle::Black))
+        );
+        assert_eq!((b.upper_at, b.lower_at), (0.18, 0.82));
+        assert!(b.fishtail_color.is_none() && b.top_label.is_none() && b.book_title.is_none());
+        assert!(b.leaf_size.is_none());
+    }
+
+    #[test]
+    fn flat_fishtail_is_a_lighter_solid_notched_band() {
+        let flat = FishtailStyle::Flat;
+        assert!(flat.height_ratio() < 0.6 * FishtailStyle::Black.height_ratio());
+        assert!(flat.notch_ratio() < 1.0 && flat.notch_ratio() > 0.0);
+        let book = tall_spread(
+            BanxinSpec::new(16.0, "心經")
+                .with_fishtails(Some(FishtailStyle::Flat), Some(FishtailStyle::Flat)),
+        );
+        let page = book.skeleton(1);
+        let tails: Vec<_> = page.polygons().collect();
+        assert_eq!(tails.len(), 2);
+        for t in &tails {
+            assert_eq!(t.fill, Some(Color::Crimson), "未指定色时跟版框");
+            assert_eq!(t.stroke, None);
+            assert_eq!(t.points.len(), 5);
+            // 跨满版心宽、仍是带缺口的鱼尾
+            assert!(close(t.points[0].x, 42.0) && close(t.points[1].x, 58.0));
+        }
+        let height = tails[0].points[2].y - tails[0].points[0].y;
+        assert!(close(height, 0.3 * 16.0));
+        let notch = tails[0].points[3];
+        assert!(close(notch.x, 50.0));
+        assert!(close(tails[0].points[2].y - notch.y, 0.45 * height));
+    }
+
+    #[test]
+    fn fishtail_color_is_independent_of_the_frame_color() {
+        let book = tall_spread(BanxinSpec::new(16.0, "心經").with_fishtail_color(Color::Ink));
+        let page = book.skeleton(1);
+        assert!(page.polygons().all(|t| t.fill == Some(Color::Ink)));
+        // 版心边线仍是版框的深绛
+        let sides: Vec<_> = page
+            .strokes()
+            .filter(|s| close(s.from.x, 42.0) || close(s.from.x, 58.0))
+            .collect();
+        assert_eq!(sides.len(), 2);
+        assert!(sides.iter().all(|s| s.color == Color::Crimson));
+    }
+
+    #[test]
+    fn three_section_banxin_stacks_label_title_book_and_small_leaf_number() {
+        let banxin = BanxinSpec::three_section(16.0, "心經")
+            .with_top_label("般若")
+            .with_book_title("藏經");
+        assert_eq!(banxin.fishtail_color, Some(Color::Ink));
+        let book = tall_spread(banxin);
+        let page = book.skeleton(12);
+        assert_eq!(page.text(), "般若心經藏經十二", "上段、中段、下段的顺序");
+        let g: Vec<_> = page.glyphs().collect();
+        let tails: Vec<_> = page.polygons().collect();
+        assert_eq!(tails.len(), 2);
+        let (upper, lower) = (tails[0], tails[1]);
+        let (upper_top, upper_bottom) = (upper.points[0].y, upper.points[2].y);
+        let (lower_bottom, lower_top) = (lower.points[0].y, lower.points[2].y);
+        // 上段：短栏题在上鱼尾之上
+        let label_bottom = g[1].origin.y + g[1].size;
+        assert!(close(g[0].size, 0.42 * 16.0));
+        assert!(g[0].origin.y > 6.0 && label_bottom < upper_top);
+        // 中段：篇名在两只鱼尾之间
+        assert!(g[2].origin.y > upper_bottom);
+        assert!(g[3].origin.y + g[3].size < lower_top);
+        assert!(close(g[2].size, 9.6));
+        // 下段：总书名在下鱼尾之下，小号叶码再往下，且都在版框内
+        assert!(g[4].origin.y > lower_bottom);
+        assert!(g[6].origin.y > g[5].origin.y + g[5].size);
+        assert!(close(g[6].size, 8.0) && g[6].size < g[2].size);
+        let (_, h) = book.page_size();
+        let last = g[7].origin.y + g[7].size;
+        assert!(
+            last < h - book.ruling.insets().1,
+            "叶码不出版框：{last} / {h}"
+        );
+        // 所有版心字居中于版心
+        assert!(g.iter().all(|x| close(x.origin.x + x.size / 2.0, 50.0)));
+    }
+
+    #[test]
+    fn three_section_without_book_title_puts_the_small_leaf_right_under_the_tail() {
+        let book = tall_spread(BanxinSpec::three_section(16.0, "心經"));
+        let page = book.skeleton(3);
+        assert_eq!(page.text(), "心經三");
+        let leaf = page.glyphs().last().unwrap();
+        let lower = page.polygons().nth(1).unwrap();
+        assert!(close(leaf.size, 8.0));
+        assert!(leaf.origin.y > lower.points[0].y);
+        assert!(leaf.origin.y < lower.points[0].y + leaf.size);
     }
 }

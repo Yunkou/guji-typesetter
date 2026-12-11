@@ -26,8 +26,9 @@
 | 写法 | 含义 | 例 |
 | --- | --- | --- |
 | `# 篇名` | 卷首题（单独一行）。不进正文流，供卷首/版心使用 | `# 般若波羅蜜多心經` |
+| `## 篇题` | 二级篇题（单独一行，`##` 后要有空格）。进正文流、自成一列；古籍体例在题前画朱色 `◎`，现代本只是清爽的标题 | `## 三家分晉` |
 | 空行 | 分段。段内换行不算数，直接接上 | |
-| `> 落款` | 落款行（单独一行）。不算正文，是印章语义锚点的常见落脚处 | `> 歲在丙午冬月，謄錄樣本敬書。` |
+| `> 落款` | 落款行 / 卷尾题（单独一行）。不算正文，是印章语义锚点的常见落脚处；古籍体例可排到末叶最左列 | `> 歲在丙午冬月，謄錄樣本敬書。` / `> 通鑑紀事本末卷一終` |
 | `% 注释` | 行首 `%`：整行忽略 | |
 | `{{小字}}` | 双行夹注 | `菩薩{{即觀世音菩薩}}` |
 | `[原>改]` | 校改：保留底本原字与校改字。`[>度]` 是增补，`[衍>]` 是删除 | `心無[挂>罣]礙` |
@@ -141,6 +142,30 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 - 书名排在上鱼尾之下，叶码（`hanzi_numeral`：一、二……十、十一……一百零五）排在下鱼尾之下，版心字号默认版心宽的 0.6。
 - 一个筒子页是一叶，第 *i* 页叶码为 *i*。
 
+**扁平轻量鱼尾与三段式版心**（阶段 B2）：以上是 `BanxinSpec::new` 的默认行为（B2 前后逐字节不变）。新增：
+
+- `FishtailStyle::Flat`：实心扁平鱼尾，高 0.3 个版心宽（黑鱼尾 0.55）、缺口深为其高的 0.45（黑鱼尾 0.5），不再是抢眼的大块色块。
+  `BanxinSpec::with_fishtail_color(Color::Ink)` 单独指定鱼尾色：深绛框里的鱼尾仍是墨黑；不指定时跟版框色（旧版行为）。
+- `BanxinSpec::three_section(width, title)`：双扁平墨黑鱼尾，上鱼尾在版框内高 20%、下鱼尾底边在 72%（`with_fishtail_positions` 可调），叶码字号取版心宽的 0.5。三段自上而下：
+  1. **上段**（上鱼尾之上）：默认留白；`with_top_label("通鑑紀事")` 放短栏题；
+  2. **中段**（两鱼尾之间）：卷名 / 篇名 `title`（如 `通鑑紀事本末敘`、`卷第一`），紧贴上鱼尾之下；
+  3. **下段**（下鱼尾之下）：`with_book_title("…")` 可选的总书名，其下是居中的**小号叶码**（`leaf_size`；没给 `leaf_size` 时仍是旧版：叶码同 `title_size`、紧贴下鱼尾）。
+  短栏题与总书名的字号是 `label_size`（默认版心宽的 0.42）。所有版心字都在版心内居中。
+
+**古籍体例**（阶段 B2，`LayoutOptions`，默认全部关闭，输出与 B1 逐位一致）：
+
+| 选项 | 作用 |
+| --- | --- |
+| `with_heading_indent(n)` | 卷首题（`# `）低 `n` 格起排，题折行的续列同样缩进；缩进最多到「留一格」。正文仍另起一列顶格 |
+| `with_subheading(n, Some(color))` | 二级篇题（`## `）低 `n` 格起排，并在题前占一格画 `◎`：外圈（0.30em，描边 0.05em）+ 内点（0.12em），`Mark` 画成，颜色由 `color` 给（朱 `Vermilion` 或深绛 `Crimson`），圈心在该格正中，随 `row_pitch` 一起拉开。`None`（默认）不画，篇题就是一列清爽的标题 |
+| `with_colophon_left_end()` | 卷尾题 / 落款（连续的 `> ` 行，每行一列）排到**末叶最左列**：这一组整体靠左，最后一行落在最左列；仍低 `colophon_indent` 格。正文已占到那一叶的末列（或放不下这组）时顺延到下一叶的最左列。默认关闭：紧接正文另起一列 |
+
+**自然段**：空行分段，`paragraph_breaks`（默认开）下每段另起一列顶格，上一段末列余下的空着，不接排下一段；`run_on()` 才接排。
+
+《通鑑紀事本末・敘》B2 参数在 `crates/svg/examples/support/tongjian_b2.rs`：B1 的版框 / 界行 / 细朱圈 + `three_section` + 卷首题低 2 格 + 落款低 5 格排在末叶最左列。
+体例小样例 `samples/tongjian-conventions.txt`（卷首题、两个 `## ` 篇题、卷尾题；版心上段短栏题 / 中段卷名 / 下段总书名 + 小号叶码）。
+`cargo run -p guji-svg --example tongjian_b2_svg` 生成 `samples/preview/tongjian-xu-b2-leaf1.svg`、`…-leaf2.svg`、`tongjian-conventions-b2.svg`（`tests/tongjian_b2.rs` 校验它们没过期）。
+
 ### `presets`
 
 每个预设决定一种「看法」，同一份源文本不变：
@@ -218,7 +243,7 @@ macOS 用系统楷体，Linux 上有 `fonts-arphic-ukai` 就用文鼎楷体，�
 《通鑑紀事本末・敘》基准（`samples/tongjian-xu.txt`）的 B1 参数在 `crates/svg/examples/support/tongjian_b1.rs`：
 筒子页每半叶 9 列 × 21 字、列距 1.55em、行距 1.10em、`zhusi_fine`、`HollowRing`、白纸楷体；
 `cargo run -p guji-svg --example tongjian_b1_svg` 生成第一叶 `samples/preview/tongjian-xu-b1.svg`（测试 `tests/tongjian_b1.rs` 校验它没过期）。
-版心仍是简式（书名 + 叶码），三段版心、卷首题缩进、书名线、印章在 B2 / B3。
+B1 的版心仍是简式（书名 + 叶码）；三段版心、卷首题缩进、`◎` 篇题、卷尾题见上文 B2，书名线、印章在 B3。
 
 **字格 → 源文本（SourceMap）**：`BookSpec::place_spanned(&doc, Some(&spans), &options)` 与 `place_document` 排出同样的页，
 另外填 `DocumentLayout::source_map: Vec<GlyphSpot>`（`place_document` 留空）。`GlyphSpot { page, bounds, span }`：

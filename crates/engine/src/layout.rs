@@ -44,6 +44,10 @@ const HALF: f32 = 0.5;
 /// 刻本细朱圈（[`JudouStyle::HollowRing`]）：半径、描边宽、圆心伸出锚字右缘的距离、离右界行的最小净空（均为锚字字号的倍数）
 pub const RING_RADIUS: f32 = 0.12;
 pub const RING_STROKE: f32 = 0.022;
+/// 二级篇题 `◎`：外圈半径、描边宽，内点半径（em）
+const SUB_RING_RADIUS: f32 = 0.30;
+const SUB_RING_STROKE: f32 = 0.05;
+const SUB_DOT_RADIUS: f32 = 0.12;
 const RING_OUT: f32 = 0.03;
 const RING_CLEAR: f32 = 0.02;
 
@@ -83,6 +87,15 @@ pub struct LayoutOptions {
     pub notes: NoteOptions,
     /// 句读圈点画法。默认 [`JudouStyle::Classic`]
     pub judou: JudouStyle,
+    /// 卷首题（`# `）低几格起排（续列同样缩进）。默认 0 顶格
+    pub heading_indent: u32,
+    /// 二级篇题（`## `）低几格起排。默认 0 顶格
+    pub subheading_indent: u32,
+    /// 二级篇题前画的 `◎` 圈记颜色。`None`（默认，现代本）只排清爽的标题
+    pub subheading_mark: Option<Color>,
+    /// 卷尾题 / 落款（连续的 `> ` 行）排在末叶最左列（各占一列、最后一块落在最左），
+    /// 正文已占到末列则顺延到下一叶的最左列。默认 `false`：紧接正文另起一列
+    pub colophon_left_end: bool,
 }
 
 impl Default for LayoutOptions {
@@ -94,6 +107,10 @@ impl Default for LayoutOptions {
             colophon_indent: 4,
             notes: NoteOptions::hidden(),
             judou: JudouStyle::Classic,
+            heading_indent: 0,
+            subheading_indent: 0,
+            subheading_mark: None,
+            colophon_left_end: false,
         }
     }
 }
@@ -131,6 +148,25 @@ impl LayoutOptions {
 
     pub fn with_colophon_indent(mut self, cells: u32) -> Self {
         self.colophon_indent = cells;
+        self
+    }
+
+    /// 卷首题低 `cells` 格起排。
+    pub fn with_heading_indent(mut self, cells: u32) -> Self {
+        self.heading_indent = cells;
+        self
+    }
+
+    /// 二级篇题低 `cells` 格起排，并在题前画 `mark` 色的 `◎` 圈记（`None` 不画）。
+    pub fn with_subheading(mut self, cells: u32, mark: Option<Color>) -> Self {
+        self.subheading_indent = cells;
+        self.subheading_mark = mark;
+        self
+    }
+
+    /// 卷尾题 / 落款排在末叶最左列。
+    pub fn with_colophon_left_end(mut self) -> Self {
+        self.colophon_left_end = true;
         self
     }
 }
@@ -573,6 +609,21 @@ impl Placer {
         self.line.clear();
     }
 
+    /// 下一个空列的列号。
+    fn next_free_col(&self) -> usize {
+        if self.used { self.col + 1 } else { self.col }
+    }
+
+    /// 直接跳到（空的）第 `col` 列。只能往后跳。
+    fn jump_to(&mut self, col: usize) {
+        debug_assert!(col >= self.next_free_col());
+        self.col = col;
+        self.y = self.indent;
+        self.used = false;
+        self.prev_punct = false;
+        self.line.clear();
+    }
+
     /// 新块：已用的列就换列，否则就地从缩进处开始。
     fn start_block(&mut self, indent: f32) {
         self.indent = indent;
@@ -880,6 +931,27 @@ fn transform(item: &Item, s: f32, dx: f32, dy: f32) -> Item {
     }
 }
 
+/// 二级篇题的 `◎` 圈记：占一个字格，外圈细描边 + 内圈实心点，颜色由 `color` 定。
+fn subheading_circle(color: Color) -> Unit {
+    let ring = Mark {
+        color,
+        ..Mark::ring(pt(0.5, 0.5), SUB_RING_RADIUS, SUB_RING_STROKE)
+    };
+    let dot = Mark {
+        color,
+        ..Mark::new(pt(0.5, 0.5), SUB_DOT_RADIUS, true)
+    };
+    Unit {
+        items: vec![Item::Mark(ring), Item::Mark(dot)],
+        advance: 1.0,
+        lead: 0.0,
+        shape: PunctShape::Other,
+        is_punct: false,
+        glyph_id: None,
+        spots: Vec::new(),
+    }
+}
+
 fn is_byline(inlines: &[Inline]) -> bool {
     !inlines.is_empty() && inlines.iter().all(|i| matches!(i, Inline::Jiazhu(_)))
 }
@@ -887,6 +959,7 @@ fn is_byline(inlines: &[Inline]) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Heading,
+    Subheading,
     Byline,
     Paragraph,
     Colophon,
@@ -925,14 +998,27 @@ impl BookSpec {
         let k = self.grid.row_step() / font;
         let stretched = (k - 1.0).abs() > f32::EPSILON;
         let mut prev: Option<Kind> = None;
+        let leaf_cols = (self.halves() * self.grid.columns as usize).max(1);
+        let indent_of = |cells: u32| (cells as f32).min(cap - 1.0).max(0.0);
         for (index, block) in doc.blocks.iter().enumerate() {
             let bs = spans.and_then(|s| s.blocks.get(index));
             let inline_spans = bs.map(|b| b.inlines.as_slice());
             let kind = match block {
                 Block::Heading(title) => {
-                    placer.start_block(0.0);
+                    placer.start_block(indent_of(options.heading_indent));
                     placer.run(&tk.text(title, bs.map_or(&[][..], |b| b.chars.as_slice())));
+                    placer.indent = 0.0;
                     Kind::Heading
+                }
+                Block::Subheading(title) => {
+                    placer.start_block(indent_of(options.subheading_indent));
+                    if let Some(color) = options.subheading_mark {
+                        let unit = subheading_circle(color);
+                        placer.run(&[Tok::Body(unit)]);
+                    }
+                    placer.run(&tk.text(title, bs.map_or(&[][..], |b| b.chars.as_slice())));
+                    placer.indent = 0.0;
+                    Kind::Subheading
                 }
                 Block::Paragraph(inlines) if is_byline(inlines) => {
                     let smalls: Vec<Small> = inlines
@@ -959,7 +1045,21 @@ impl BookSpec {
                     Kind::Paragraph
                 }
                 Block::Colophon(inlines) => {
-                    let indent = (options.colophon_indent as f32).min(cap - 1.0).max(0.0);
+                    let indent = indent_of(options.colophon_indent);
+                    if options.colophon_left_end && prev != Some(Kind::Colophon) {
+                        // 连续的卷尾题 / 落款各占一列，整体靠最左；正文已占到那里就顺延到下一叶
+                        let run = doc.blocks[index..]
+                            .iter()
+                            .take_while(|b| matches!(b, Block::Colophon(_)))
+                            .count()
+                            .min(leaf_cols);
+                        let mut leaf = placer.next_free_col() / leaf_cols;
+                        while (leaf + 1) * leaf_cols - run < placer.next_free_col() {
+                            leaf += 1;
+                        }
+                        placer.indent = indent;
+                        placer.jump_to((leaf + 1) * leaf_cols - run);
+                    }
                     placer.start_block(indent);
                     placer.run(&tk.inlines(inlines, inline_spans));
                     placer.indent = 0.0;
@@ -1973,5 +2073,173 @@ mod tests {
         .with_padding(2.0)
         .layout_document(&doc, &hollow());
         assert_eq!(plain, again);
+    }
+    // ---- 阶段 B2：古籍体例 ----
+
+    /// 筒子页：每半叶 3 列、中间版心，一叶 6 列。
+    fn spread_lay(rows: u32, src: &str, opts: LayoutOptions) -> Vec<DisplayList> {
+        book(rows)
+            .spread(BanxinSpec::new(16.0, "經"))
+            .layout_document(&parse(src).unwrap(), &opts)
+    }
+
+    #[test]
+    fn heading_and_subheading_default_to_flush_top_without_a_circle() {
+        let p = &lay(8, "# 卷一\n\n## 篇題\n\n天地", normal())[0];
+        assert_eq!(cell(find(p, '卷')), (0, 0.0));
+        assert_eq!(cell(find(p, '篇')), (1, 0.0));
+        assert_eq!(p.marks().count(), 0, "现代本：清爽标题，没有圈记");
+    }
+
+    #[test]
+    fn heading_starts_low_and_the_text_still_takes_the_next_column() {
+        let opts = normal().with_heading_indent(2);
+        let p = &lay(8, "# 心經\n\n觀自在", opts)[0];
+        assert_eq!(cell(find(p, '心')), (0, 2.0));
+        assert_eq!(cell(find(p, '經')), (0, 3.0));
+        assert_eq!(cell(find(p, '觀')), (1, 0.0), "正文不受卷首题缩进影响");
+    }
+
+    #[test]
+    fn heading_indent_continues_on_wrapped_columns_and_is_capped() {
+        let p = &lay(4, "# 一二三四\n\n正", normal().with_heading_indent(2))[0];
+        assert_eq!(cell(find(p, '一')), (0, 2.0));
+        assert_eq!(cell(find(p, '三')), (1, 2.0));
+        assert_eq!(cell(find(p, '正')), (2, 0.0));
+        // 缩进不超过一列：至少留一格
+        let p = &lay(4, "# 一", normal().with_heading_indent(99))[0];
+        assert_eq!(cell(find(p, '一')), (0, 3.0));
+    }
+
+    #[test]
+    fn subheading_draws_a_vermilion_double_circle_before_the_title() {
+        let opts = normal().with_subheading(1, Some(Color::Vermilion));
+        let p = &lay(8, "## 篇題\n\n天地", opts)[0];
+        // 低一格：◎ 占第 1 格，题自第 2 格起
+        assert_eq!(cell(find(p, '篇')), (0, 2.0));
+        assert_eq!(cell(find(p, '題')), (0, 3.0));
+        assert_eq!(cell(find(p, '天')), (1, 0.0));
+        let marks: Vec<_> = p.marks().collect();
+        assert_eq!(marks.len(), 2, "外圈 + 内点");
+        assert!(marks.iter().all(|m| m.color == Color::Vermilion));
+        let (ring, dot) = (marks[0], marks[1]);
+        assert!(!ring.filled && ring.stroke_width.is_some());
+        assert!(dot.filled && dot.radius < ring.radius);
+        // 同心，落在第 1 格正中（字格 x 7..17、y 18..28）
+        assert_eq!(ring.center, dot.center);
+        assert!(close(ring.center.x, 12.0) && close(ring.center.y, 23.0));
+        assert!(ring.radius < 5.0, "圈不出格");
+    }
+
+    #[test]
+    fn subheading_circle_can_be_crimson_and_flush_top() {
+        let opts = normal().with_subheading(0, Some(Color::Crimson));
+        let p = &lay(8, "## 篇", opts)[0];
+        assert_eq!(cell(find(p, '篇')), (0, 1.0));
+        assert!(p.marks().all(|m| m.color == Color::Crimson));
+        assert_eq!(p.marks().count(), 2);
+    }
+
+    #[test]
+    fn subheading_circle_follows_the_row_pitch() {
+        let tall = BookSpec::new(
+            PageSpec::new(3, 8, 10.0)
+                .with_column_pitch(12.0)
+                .with_row_pitch(11.0),
+        );
+        let opts = normal().with_subheading(0, Some(Color::Vermilion));
+        let p = &tall.layout_document(&parse("## 篇").unwrap(), &opts)[0];
+        let (glyph, ring) = (find(p, '篇'), p.marks().next().unwrap());
+        // 圈心与下一格字心同轴：圈是第 0 格、字是第 1 格，相隔一个行距
+        let step = glyph.origin.y + 5.0 - ring.center.y;
+        assert!(close(step, 11.0), "{step}");
+    }
+
+    /// 最左一列的 x（引擎坐标 x 向左增长，所以是最大值）。
+    fn leftmost_x(page: &DisplayList) -> f32 {
+        page.glyphs().map(|g| g.origin.x).fold(f32::MIN, f32::max)
+    }
+
+    /// 正文字（字号 10）所在的列序号：自右向左 0、1、2……，跨版心的筒子页也适用。
+    fn col_of(page: &DisplayList, ch: char) -> usize {
+        let mut xs: Vec<f32> = big(page).iter().map(|g| g.origin.x).collect();
+        xs.sort_by(|a, b| a.total_cmp(b));
+        xs.dedup_by(|a, b| close(*a, *b));
+        let x = find(page, ch).origin.x;
+        xs.iter().position(|&v| close(v, x)).unwrap()
+    }
+
+    #[test]
+    fn colophon_left_end_goes_to_the_last_column_of_the_leaf() {
+        let src = "# 題\n\n天地\n\n> 卷一終";
+        let flow = &spread_lay(8, src, normal())[0];
+        // 默认：紧接正文另起一列，列序 2
+        assert_eq!(cell(find(flow, '卷')), (2, 4.0));
+        let pages = spread_lay(8, src, normal().with_colophon_left_end());
+        assert_eq!(pages.len(), 1);
+        let p = &pages[0];
+        let end = find(p, '卷');
+        assert!(close(end.origin.x, leftmost_x(p)), "最左列");
+        assert_eq!(
+            col_of(p, '卷'),
+            2,
+            "只有三列有字：题、正文、卷尾题（版心列不计）"
+        );
+        assert!(end.origin.x > find(p, '地').origin.x + 12.0 * 2.0);
+        // 仍低四格（colophon_indent 默认 4）
+        assert!(close(end.origin.y, 8.0 + 4.0 * 10.0));
+        assert_eq!(p.text().matches("卷一終").count(), 1, "不丢字");
+    }
+
+    #[test]
+    fn colophon_left_end_defers_to_the_next_leaf_when_the_body_reaches_the_last_column() {
+        // 每列 4 字：题占第 0 列，20 字正文占第 1～5 列 → 末列已用，卷尾题顺延到下一叶的最左列
+        let body: String = "天".repeat(20);
+        let src = format!("# 題\n\n{body}\n\n> 終");
+        let pages = spread_lay(
+            4,
+            &src,
+            normal().with_colophon_left_end().with_colophon_indent(1),
+        );
+        assert_eq!(pages.len(), 2);
+        assert!(!pages[0].text().contains('終'));
+        let end = find(&pages[1], '終');
+        assert!(close(end.origin.x, leftmost_x(&pages[1])));
+        assert!(close(end.origin.y, 8.0 + 10.0));
+        // 正文未占到末列时不顺延：19 字只到第 5 列开头…… 用 15 字（第 1～4 列）验证同叶
+        let body: String = "天".repeat(15);
+        let src = format!("# 題\n\n{body}\n\n> 終");
+        let pages = spread_lay(
+            4,
+            &src,
+            normal().with_colophon_left_end().with_colophon_indent(1),
+        );
+        assert_eq!(pages.len(), 1);
+        assert!(close(find(&pages[0], '終').origin.x, leftmost_x(&pages[0])));
+    }
+
+    #[test]
+    fn consecutive_colophons_end_flush_left_one_column_each() {
+        let src = "天\n\n> 卷一終\n> 淳熙敘";
+        let pages = spread_lay(8, src, normal().with_colophon_left_end());
+        let p = &pages[0];
+        let (tail, sign) = (find(p, '卷'), find(p, '熙'));
+        assert!(close(sign.origin.x, leftmost_x(p)), "落款在最左列");
+        assert!(
+            close(sign.origin.x - tail.origin.x, 12.0),
+            "卷尾题在其右一列"
+        );
+        assert!(tail.origin.x > find(p, '天').origin.x);
+    }
+
+    #[test]
+    fn paragraph_breaks_start_a_clean_new_column() {
+        let src = "甲乙丙丁戊\n\n己庚辛\n\n壬癸";
+        let p = &spread_lay(4, src, normal())[0];
+        // 第一段 5 字占 2 列（半列空着），第二段另起第 2 列，第三段另起第 3 列
+        assert_eq!(col_of(p, '戊'), 1);
+        assert_eq!(col_of(p, '己'), 2);
+        assert_eq!(col_of(p, '壬'), 3);
+        assert!(close(find(p, '己').origin.y, 8.0), "新段顶格");
     }
 }

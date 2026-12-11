@@ -17,6 +17,8 @@ pub struct Document {
 pub enum Block {
     /// `# 篇名`：卷首题。不进正文流，由版心/卷首使用。
     Heading(String),
+    /// `## 篇题`：二级篇题（单独一行）。进正文流；古籍体例在题前画朱色 `◎`，现代本只是清爽的标题
+    Subheading(String),
     /// 正文段落。空行分段，段内换行不算数。
     Paragraph(Vec<Inline>),
     /// `> 落款`：落款行。不算正文，是印章语义锚点的常见落脚处。
@@ -89,7 +91,7 @@ impl Document {
     pub fn inlines(&self) -> impl Iterator<Item = &Inline> {
         self.blocks.iter().flat_map(|block| match block {
             Block::Paragraph(inlines) | Block::Colophon(inlines) => inlines.as_slice(),
-            Block::Heading(_) => &[],
+            Block::Heading(_) | Block::Subheading(_) => &[],
         })
     }
 }
@@ -230,6 +232,17 @@ pub fn parse_with_spans(source: &str) -> Result<(Document, DocumentSpans), Parse
             line.len() >= prefix.chars().count()
                 && text_of(&line[..prefix.chars().count()]) == prefix
         };
+        if starts("## ") {
+            flush_paragraph(&mut blocks, &mut spans, &mut pending, pending_line)?;
+            let title = trim(&line[3..]);
+            blocks.push(Block::Subheading(text_of(title)));
+            spans.push(BlockSpans {
+                span: cover(line),
+                chars: spans_of(title),
+                inlines: Vec::new(),
+            });
+            continue;
+        }
         if starts("# ") {
             flush_paragraph(&mut blocks, &mut spans, &mut pending, pending_line)?;
             let title = trim(&line[2..]);
@@ -632,6 +645,19 @@ mod tests {
             doc.blocks[3],
             Block::Colophon(vec![Inline::Text("敬書".to_owned())])
         );
+    }
+
+    #[test]
+    fn double_hash_is_a_subheading_and_does_not_swallow_the_single_hash() {
+        let doc = parse("# 卷一\n## 三家分晉\n天地\n\n##不是篇題\n> 卷一終\n").unwrap();
+        assert_eq!(doc.blocks[0], Block::Heading("卷一".to_owned()));
+        assert_eq!(doc.blocks[1], Block::Subheading("三家分晉".to_owned()));
+        // `##` 后没有空格：不是标记，当正文；标题不进 `body_text`
+        assert_eq!(doc.body_text(RevisionView::Revised), "天地##不是篇題");
+        assert_eq!(doc.blocks.len(), 5);
+        assert!(matches!(doc.blocks[4], Block::Colophon(_)));
+        let (_, spans) = parse_with_spans("## 篇\n").unwrap();
+        assert_eq!(spans.blocks[0].chars.len(), 1);
     }
 
     #[test]
