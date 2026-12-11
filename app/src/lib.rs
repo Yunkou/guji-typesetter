@@ -1,6 +1,6 @@
 //! 誊录（Tenglu）· 应用外壳：左文右纸。
 //!
-//! - **左侧**：源文本编辑器（NSH `Editor`：现代文本 + 轻量标记），每次改动立即交给引擎重排。
+//! - **左侧**：源文本编辑器（NSH `Editor`：现代文本 + 轻量标记），支持源码语法高亮与「富文本 / 源码」两种呈现，每次改动立即交给引擎重排。
 //! - **双向定位**：点纸面上的字，编辑器光标跳到它在源文本里的位置并滚到那一行；
 //!   编辑器光标一动，纸面翻到对应的叶、用淡琥珀底框标出那个字（规则在 [`model::Workspace::click`] /
 //!   [`model::Workspace::set_caret`]）。
@@ -28,6 +28,8 @@
 //! 把事件翻译成它的方法。排版规则全在 `guji-engine` 里。
 
 pub mod model;
+mod rich_view;
+mod tenglu_syntax;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -40,6 +42,7 @@ use nsh_core::element::FontAsset;
 use nsh_core::geometry::{Bounds, bounds, point, size};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
+use rich_view::RichView;
 
 /// 内置字体：思源宋体 SC（SIL OFL 1.1）。
 const SERIF: FontAsset = asset!("fonts/SourceHanSerifSC-Regular.woff2");
@@ -291,6 +294,16 @@ pub fn inspector_text(w: &Workspace) -> String {
 #[component]
 pub fn App() -> impl IntoElement {
     let ws = signal(Workspace::sample());
+    tenglu_syntax::register();
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum EditMode {
+        Source,
+        Rich,
+    }
+    let edit_mode = signal(EditMode::Source);
+    let rich = signal(RichView::from_source(
+        &ws.with_untracked(|w| w.source().to_owned()),
+    ));
     // 拖拽中的上一点（纸面坐标）；None = 没在拖
     let drag = signal(None::<(f32, f32)>);
     // 底栏右侧的操作反馈（导出结果）
@@ -348,9 +361,14 @@ pub fn App() -> impl IntoElement {
             }
             ws.update(|w| w.open_sample(sample));
             status.set(String::new());
-            // 编辑器换成新样例的源文本（与工作区一致，on_change 回来是空操作），光标放回文首
+            let view = RichView::from_source(sample.source());
+            rich.set(view.clone());
             if let Some(api) = ed.api::<EditorApi>() {
-                api.set_value(sample.source().to_owned());
+                let text = match edit_mode.get_untracked() {
+                    EditMode::Source => sample.source().to_owned(),
+                    EditMode::Rich => view.display.clone(),
+                };
+                api.set_value(text);
                 api.set_selections(vec![EditorSelection::caret(EditorPosition::new(0, 0))]);
                 api.scroll_to_line(0);
             }
@@ -456,60 +474,143 @@ pub fn App() -> impl IntoElement {
         );
 
     // ── 左栏：源文本稿纸（篇名 · 字符数 + 收起；编辑器撑满） ──
-    let source_column = when(
-        move || source_open.get(),
-        move || {
-            let editor_el = editor()
-                .component_ref(&ed)
-                // 重新展开时从工作区取当前源文本，不回到默认样例
-                .default_value(ws.with_untracked(|w| w.source().to_owned()))
-                .font_family(SERIF.family)
-                .font_size(Points(14.0))
-                .line_height(Points(22.0))
-                .soft_wrap(true)
-                .folding(false)
-                .auto_close(false)
-                .auto_indent(false)
-                .indent_guides(false)
-                .accessibility_label("源文本")
-                .on_change(move |written: &SharedString| ws.update(|w| w.set_source(written)))
-                // 左 → 右：主光标（最后一个选区的 head）一动就定位
-                .on_selection_change(move |selections: &Vec<EditorSelection>| {
-                    if let Some(sel) = selections.last() {
-                        ws.update(|w| w.set_caret(sel.head.line, sel.head.column));
-                    }
-                })
-                .size_full();
-            view()
-                .w(move || px(source_px()))
-                .flex_shrink_0()
-                .min_w(px(0.0))
-                .flex_col()
-                .bg(move || theme().background)
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .px_3()
-                        .py_1()
-                        .child(
-                            text(move || ws.with(source_meta))
-                                .text_size(px(TEXT_META))
-                                .text_color(move || theme().muted_foreground),
-                        )
-                        .child(ghost("收起源码").on_press(move || source_open.set(false))),
-                )
-                .child(
-                    view()
-                        .test_id("source")
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .overflow_hidden()
-                        .child(editor_el),
-                )
-        },
-    );
+    let source_column =
+        when(
+            move || source_open.get(),
+            move || {
+                let editor_el = editor()
+                    .component_ref(&ed)
+                    .default_value(ws.with_untracked(|w| w.source().to_owned()))
+                    .language(move || match edit_mode.get() {
+                        EditMode::Source => SharedString::from(tenglu_syntax::LANG_SOURCE),
+                        EditMode::Rich => SharedString::from(tenglu_syntax::LANG_RICH),
+                    })
+                    .line_numbers(move || edit_mode.get() == EditMode::Source)
+                    .font_family(SERIF.family)
+                    .font_size(Points(14.0))
+                    .line_height(Points(22.0))
+                    .soft_wrap(true)
+                    .folding(false)
+                    .auto_close(false)
+                    .auto_indent(false)
+                    .indent_guides(false)
+                    .accessibility_label("源文本")
+                    .on_change(move |written: &SharedString| {
+                        match edit_mode.get_untracked() {
+                            EditMode::Source => {
+                                ws.update(|w| w.set_source(written));
+                                rich.set(RichView::from_source(written));
+                            }
+                            EditMode::Rich => {
+                                let current = rich.get_untracked();
+                                if let Some(source) = current.apply_display(written) {
+                                    ws.update(|w| w.set_source(&source));
+                                    rich.set(RichView::from_source(&source));
+                                } else {
+                                    // 写回失败：恢复投影，避免弄丢标记
+                                    if let Some(api) = ed.api::<EditorApi>() {
+                                        api.set_value(current.display.clone());
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .on_selection_change(move |selections: &Vec<EditorSelection>| {
+                        if let Some(sel) = selections.last() {
+                            match edit_mode.get_untracked() {
+                                EditMode::Source => {
+                                    ws.update(|w| w.set_caret(sel.head.line, sel.head.column));
+                                }
+                                EditMode::Rich => {
+                                    let view = rich.get_untracked();
+                                    let disp_off = model::position_to_offset(
+                                        &view.display,
+                                        sel.head.line,
+                                        sel.head.column,
+                                    );
+                                    let src_off = view.display_offset_to_source(disp_off);
+                                    ws.update(|w| {
+                                        let (line, column) =
+                                            model::offset_to_position(w.source(), src_off);
+                                        w.set_caret(line, column);
+                                    });
+                                }
+                            }
+                        }
+                    })
+                    .size_full();
+                view()
+                    .w(move || px(source_px()))
+                    .flex_shrink_0()
+                    .min_w(px(0.0))
+                    .flex_col()
+                    .bg(move || theme().background)
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .py_1()
+                            .child(
+                                text(move || ws.with(source_meta))
+                                    .text_size(px(TEXT_META))
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        segment_track().children([
+                                            segment_item("源码", move || {
+                                                edit_mode.get() == EditMode::Source
+                                            })
+                                            .on_press(move || {
+                                                if edit_mode.get_untracked() == EditMode::Source {
+                                                    return;
+                                                }
+                                                edit_mode.set(EditMode::Source);
+                                                if let Some(api) = ed.api::<EditorApi>() {
+                                                    let src = ws
+                                                        .with_untracked(|w| w.source().to_owned());
+                                                    api.set_value(src);
+                                                }
+                                            }),
+                                            segment_item("富文本", move || {
+                                                edit_mode.get() == EditMode::Rich
+                                            })
+                                            .on_press(move || {
+                                                if edit_mode.get_untracked() == EditMode::Rich {
+                                                    return;
+                                                }
+                                                let view = RichView::from_source(
+                                                    &ws.with_untracked(|w| w.source().to_owned()),
+                                                );
+                                                rich.set(view.clone());
+                                                edit_mode.set(EditMode::Rich);
+                                                if let Some(api) = ed.api::<EditorApi>() {
+                                                    api.set_value(view.display);
+                                                }
+                                            }),
+                                        ]),
+                                    )
+                                    .child(
+                                        ghost("收起源码").on_press(move || source_open.set(false)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .test_id("source")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_hidden()
+                            .child(editor_el),
+                    )
+            },
+        );
 
     // ── 右栏：案头阅览台（微暖灰底托纸叶；印匣面板在上，翻叶与印章检视在纸下） ──
     let expand_row = when(
@@ -620,6 +721,17 @@ pub fn App() -> impl IntoElement {
                 if let Some((line, column, _)) = jump
                     && let Some(api) = ed.api::<EditorApi>()
                 {
+                    let (line, column) = match edit_mode.get_untracked() {
+                        EditMode::Source => (line, column),
+                        EditMode::Rich => {
+                            let view = rich.get_untracked();
+                            let src_off = ws.with_untracked(|w| {
+                                model::position_to_offset(w.source(), line, column)
+                            });
+                            let disp_off = view.source_offset_to_display(src_off);
+                            model::offset_to_position(&view.display, disp_off)
+                        }
+                    };
                     let at = EditorPosition::new(line, column);
                     api.set_selections(vec![EditorSelection::caret(at)]);
                     api.scroll_to_line(line);

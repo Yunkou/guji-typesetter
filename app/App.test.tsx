@@ -416,3 +416,16 @@ test("double pressing the split handle restores the default width", async () => 
   await app.press("id:split-handle");
   await app.waitUntil(() => paperPercent(app) === before);
 });
+
+test("switches between source and rich editor modes", async () => {
+  const app = await launch();
+  expect(app.texts()).toContain("源码");
+  expect(app.texts()).toContain("富文本");
+  // 默认源码：样例篇名元信息仍在；切到富文本后仍能看到收起
+  await app.press("富文本");
+  await app.waitUntil(() => app.texts().includes("富文本"));
+  expect(app.texts()).toContain("收起源码");
+  await app.press("源码");
+  await app.waitUntil(() => app.texts().includes("源码"));
+  expect(app.texts()).toContain("收起源码");
+});
