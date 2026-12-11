@@ -1,0 +1,109 @@
+{
+  "meta": {
+    "title": "般若波罗蜜多心经",
+    "author": "唐三藏法师玄奘译",
+    "edition": "整理本",
+    "source": "《大正新脩大藏经》第八册 No.251"
+  },
+  "layout": {
+    "paper": {
+      "width": 210.0,
+      "height": 297.0,
+      "unit": "mm",
+      "comment": "A4 纸张，实际刻本多用 148×210 mm 或更小开本"
+    },
+    "margins": {
+      "top": 35.0,
+      "bottom": 30.0,
+      "left": 25.0,
+      "right": 25.0,
+      "unit": "mm",
+      "comment": "天头留白稍宽以容眉批"
+    },
+    "grid": {
+      "columns": 10,
+      "chars_per_column": 20,
+      "font_size": 11.0,
+      "line_spacing": 1.0,
+      "comment": "10 列 × 20 字，每版 200 字，《心经》约 260 字恰好 1–2 个筒子页"
+    },
+    "border": {
+      "enabled": true,
+      "style": "wusilanfull",
+      "width": 0.4,
+      "color": "#000000",
+      "comment": "四周双边 + 界行，刻本常见样式"
+    },
+    "spine": {
+      "enabled": true,
+      "fishtail": "double",
+      "title": "般若心经",
+      "page_number_format": "leaf",
+      "comment": "版心双鱼尾，叶码格式（一、一之二）"
+    }
+  },
+  "overlays": [
+    {
+      "type": "seal",
+      "id": "yinshou",
+      "image_path": "./seals/yinshou.png",
+      "comment": "引首章，钤盖在首页右上角",
+      "anchor": {
+        "type": "paper",
+        "page": 1,
+        "position": {
+          "x_ratio": 0.85,
+          "y_ratio": 0.12
+        }
+      },
+      "transform": {
+        "scale": 0.8,
+        "rotate_deg": -3.5,
+        "opacity": 0.75,
+        "comment": "略微左倾 3.5 度，透明度 75% 模拟朱印效果"
+      }
+    },
+    {
+      "type": "seal",
+      "id": "luokuan",
+      "image_path": "./seals/luokuan.png",
+      "comment": "落款印，跟随咒语末尾",
+      "anchor": {
+        "type": "semantic",
+        "text_anchor": "菩提萨婆诃",
+        "offset": {
+          "x_chars": 0.5,
+          "y_chars": 2.0
+        }
+      },
+      "transform": {
+        "scale": 0.6,
+        "rotate_deg": 0.0,
+        "opacity": 0.8
+      }
+    },
+    {
+      "type": "seal",
+      "id": "yaojiao",
+      "image_path": "./seals/cangshu.png",
+      "comment": "压角藏书印，钤盖在末页左下角",
+      "anchor": {
+        "type": "paper",
+        "page": 2,
+        "position": {
+          "x_ratio": 0.15,
+          "y_ratio": 0.88
+        }
+      },
+      "transform": {
+        "scale": 0.7,
+        "rotate_deg": 1.2,
+        "opacity": 0.7
+      }
+    }
+  ],
+  "footnotes": {
+    "注1": "梵文 Avalokiteśvara，玄奘新译观自在，鸠摩罗什旧译观世音。",
+    "注2": "咒语梵音音译，意为「去啊去啊，到彼岸去啊，完全到彼岸去啊，觉悟啊，成就吧」。"
+  }
+}
