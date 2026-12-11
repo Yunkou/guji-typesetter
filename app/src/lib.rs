@@ -17,6 +17,11 @@
 //! - **底栏（单行）**：左报错优先、否则双向定位（第 n 叶 · 「字」 · 第 k 行），
 //!   右为版式 · 叶数 · 印数与导出反馈。
 //!
+//! - **自适应**：左栏与案头按 1 : 2 弹性分宽（300–460pt），纸叶缩放随案头视口（`on_layout`）与
+//!   「收起源码」伸缩（[`fit_scale`]）。点案头空白 = 放下手里的印、取消选中、编辑器失焦。
+//! - **快捷键**（编辑器有焦点时让给编辑器）：`Esc` 一次剥一层（手里的印 → 印匣 → 选中的印 → 编辑器失焦）、
+//!   `Delete` / `Backspace` 撤印、`←` `→` `[` `]` 翻叶、`Cmd/Ctrl+E` 导出 SVG。
+//!
 //! 交互规则都在 [`model::Workspace`]（`cargo test` 钉住），这里只负责把它画到 NSH Canvas、
 //! 把事件翻译成它的方法。排版规则全在 `guji-engine` 里。
 
@@ -26,11 +31,12 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use guji_engine::{Color, DisplayList, Item, StampBlend};
-use model::{Preset, ROTATE_STEP_DEG, SCALE_STEP, STAMP_BOX, Sample, Workspace};
+use model::{EscapeStep, Preset, ROTATE_STEP_DEG, SCALE_STEP, STAMP_BOX, Sample, Workspace};
 use nsh_base::{Editor, EditorApi, EditorPosition, EditorSelection, editor, theme};
 use nsh_core::canvas::{CanvasTextBaseline, Composite};
 use nsh_core::element::FontAsset;
-use nsh_core::geometry::{bounds, point, size};
+use nsh_core::geometry::{Bounds, bounds, point, size};
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 /// 内置字体：思源宋体 SC（SIL OFL 1.1）。
@@ -42,8 +48,20 @@ const SCALE: f32 = 0.75;
 const PAPER_MAX_PX: f32 = 585.0;
 /// 纸面在屏幕上的高度上限（点）：默认窗口（1100×780）里，顶栏、底栏、纸下翻叶条、印匣面板与印章检视条同时出现时的余量。
 const PAPER_MAX_H_PX: f32 = 490.0;
-/// 源文本栏的宽度（点）。
-const SOURCE_COLUMN_PX: f32 = 360.0;
+/// 源文本栏：与案头按 1 : 2 弹性分账（约三成宽），再夹在 [最小, 最大] 之间。
+const SOURCE_MIN_PX: f32 = 300.0;
+const SOURCE_MAX_PX: f32 = 460.0;
+/// 案头里纸叶按视口自适应：左右内边距 + 纸框边线共占的宽度（点）。
+const DESK_PAD_X: f32 = 34.0;
+/// 案头里留给纸叶之外的高度（点）：上下内边距、翻叶条、行间距、「展开源码」行。
+const DESK_CHROME_Y: f32 = 150.0;
+/// 源码栏展开时，再给印匣面板与印章检视条留的高度（点），免得它们把纸叶顶出视口。
+const DESK_PANEL_ROOM_Y: f32 = 76.0;
+/// 自适应缩放的上限：源码栏展开时 / 收起专注预览时。
+const FIT_MAX_OPEN: f32 = 1.0;
+const FIT_MAX_FOCUS: f32 = 1.2;
+/// 自适应缩放的下限：窗口再小也不小于它（案头自己滚动）。
+const FIT_MIN: f32 = 0.4;
 
 /// 屏幕缩放：纸面取全部样例里最大的一张（《通鑑》刻本更宽），整体等比缩到宽高上限以内。
 pub fn display_scale(paper_w: f32, paper_h: f32) -> f32 {
@@ -51,6 +69,23 @@ pub fn display_scale(paper_w: f32, paper_h: f32) -> f32 {
         .min(PAPER_MAX_PX / paper_w)
         .min(PAPER_MAX_H_PX / paper_h)
 }
+/// 视口自适应：案头（右栏）可用的宽高 → 纸面缩放。
+/// 还没量到案头（`avail_*` 为 0，首帧）就回退到 [`display_scale`] 的默认窗口缩放；
+/// `focus`（收起源码专注预览）上限更大，且不再给印匣面板 / 检视条留位。
+pub fn fit_scale(avail_w: f32, avail_h: f32, paper_w: f32, paper_h: f32, focus: bool) -> f32 {
+    if avail_w <= 0.0 || avail_h <= 0.0 {
+        return display_scale(paper_w, paper_h);
+    }
+    let (cap, room_y) = if focus {
+        (FIT_MAX_FOCUS, DESK_CHROME_Y)
+    } else {
+        (FIT_MAX_OPEN, DESK_CHROME_Y + DESK_PANEL_ROOM_Y)
+    };
+    cap.min((avail_w - DESK_PAD_X) / paper_w)
+        .min((avail_h - room_y) / paper_h)
+        .max(FIT_MIN)
+}
+
 /// 朱、淡墨、纸色。朱与淡墨不占字格，固定色不随主题走；纸色取侧车 `page.paper.color`。
 const VERMILION: u32 = 0xc0392b;
 const MUTED: u32 = 0x8a8178;
@@ -68,6 +103,21 @@ const TRACK: AdaptiveColor = AdaptiveColor::rgb(0xefebe3, 0x2a2723);
 const PILL: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x45403a);
 const PAPER_EDGE: AdaptiveColor = AdaptiveColor::rgb(0xd3ccbe, 0x3b3731);
 const VERMILION_FILL: AdaptiveColor = AdaptiveColor::rgb(VERMILION, 0xd0493a);
+/// 主按钮悬停 / 按下：朱色一层比一层沉。
+const VERMILION_HOVER: AdaptiveColor = AdaptiveColor::rgb(0xa93226, 0xe0594a);
+const VERMILION_PRESS: AdaptiveColor = AdaptiveColor::rgb(0x922b21, 0xb53d2f);
+/// 次级控件悬停 / 按下：比分段槽再深一点的暖灰。
+const SOFT_HOVER: AdaptiveColor = AdaptiveColor::rgb(0xe6e1d6, 0x35312c);
+/// 圆角韵律：小件（芯片 / 翻叶箭头）4，分段格 5，面板 / 主按钮 6，分段槽 7。
+const RADIUS_CHIP: f32 = 4.0;
+const RADIUS_ITEM: f32 = 5.0;
+const RADIUS_PANEL: f32 = 6.0;
+const RADIUS_TRACK: f32 = 7.0;
+/// 字号层级：品牌 18，翻叶箭头 16，界面 12，元信息 / 状态 11。
+const TEXT_BRAND: f32 = 18.0;
+const TEXT_ARROW: f32 = 16.0;
+const TEXT_UI: f32 = 12.0;
+const TEXT_META: f32 = 11.0;
 
 /// The app's UI set (`nsh.json` `"rust"`): what a TSX entry may import from
 /// `app/native` (`README.md`, "Adding a TSX entry").
@@ -82,15 +132,17 @@ fn chip(label: String, on: bool) -> View {
     view()
         .px_3()
         .py_1()
-        .rounded(px(4.0))
+        .rounded(px(RADIUS_CHIP))
         .border_1()
         .cursor_pointer()
+        .hover(|s| s.bg(TRACK))
+        .active(|s| s.bg(SOFT_HOVER))
         .border_color(if on {
             AdaptiveColor::from(Hsla::from(rgb(VERMILION)))
         } else {
             theme().border
         })
-        .child(text(label).text_size(px(12.0)).font_family(SERIF.family))
+        .child(text(label).text_size(px(TEXT_UI)).font_family(SERIF.family))
 }
 
 /// 无框的轻量按钮：悬在条上的次要操作（完成 / 取消选中 / 收起源码）。
@@ -98,11 +150,13 @@ fn ghost(label: &str) -> View {
     view()
         .px_2()
         .py_1()
-        .rounded(px(4.0))
+        .rounded(px(RADIUS_CHIP))
         .cursor_pointer()
+        .hover(|s| s.bg(TRACK))
+        .active(|s| s.bg(SOFT_HOVER))
         .child(
             text(label.to_owned())
-                .text_size(px(12.0))
+                .text_size(px(TEXT_UI))
                 .font_family(SERIF.family)
                 .text_color(move || theme().muted_foreground),
         )
@@ -113,8 +167,9 @@ fn segment_item(label: &str, on: impl Fn() -> bool + Copy + 'static) -> View {
     view()
         .px_3()
         .py_1()
-        .rounded(px(5.0))
+        .rounded(px(RADIUS_ITEM))
         .cursor_pointer()
+        .hover(|s| s.bg(SOFT_HOVER))
         .bg(move || {
             if on() {
                 PILL
@@ -124,7 +179,7 @@ fn segment_item(label: &str, on: impl Fn() -> bool + Copy + 'static) -> View {
         })
         .child(
             text(label.to_owned())
-                .text_size(px(12.0))
+                .text_size(px(TEXT_UI))
                 .font_family(SERIF.family)
                 .text_color(move || {
                     if on() {
@@ -143,7 +198,7 @@ fn segment_track() -> View {
         .items_center()
         .gap_1()
         .p_1()
-        .rounded(px(7.0))
+        .rounded(px(RADIUS_TRACK))
         .bg(TRACK)
 }
 
@@ -152,11 +207,13 @@ fn pager_arrow(glyph: &str, name: &str, faded: impl Fn() -> bool + 'static) -> V
     view()
         .px_3()
         .py_1()
-        .rounded(px(4.0))
+        .rounded(px(RADIUS_CHIP))
         .cursor_pointer()
+        .hover(|s| s.bg(TRACK))
+        .active(|s| s.bg(SOFT_HOVER))
         .label(name.to_owned())
         .opacity(move || if faded() { 0.3_f32 } else { 1.0 })
-        .child(text(glyph.to_owned()).text_size(px(16.0)))
+        .child(text(glyph.to_owned()).text_size(px(TEXT_ARROW)))
 }
 
 /// 源文本栏的篇名行：篇名 · 字符数。
@@ -216,7 +273,17 @@ pub fn App() -> impl IntoElement {
             .collect()
     }));
     let (paper_w, paper_h) = ws.with_untracked(|w| w.paper_size());
-    let scale = display_scale(paper_w, paper_h);
+    // 案头（右栏）量到的可用宽高；首帧还没量到时为 (0, 0)，纸面先按默认窗口缩放
+    let desk_size = signal((0.0_f32, 0.0_f32));
+    // 纸面缩放随案头视口与「收起源码」而变：渲染里跟踪，事件里读当前值
+    let scale_rx = move || {
+        let (w, h) = desk_size.get();
+        fit_scale(w, h, paper_w, paper_h, !source_open.get())
+    };
+    let scale_now = move || {
+        let (w, h) = desk_size.get_untracked();
+        fit_scale(w, h, paper_w, paper_h, !source_open.get_untracked())
+    };
     // 左侧源文本编辑器的 API：切样例时换文本，右 → 左时挪光标、滚动、聚焦
     let ed = component_ref::<Editor>();
 
@@ -253,8 +320,9 @@ pub fn App() -> impl IntoElement {
     let tray_toggle = view()
         .px_3()
         .py_1()
-        .rounded(px(5.0))
+        .rounded(px(RADIUS_ITEM))
         .cursor_pointer()
+        .hover(|s| s.bg(SOFT_HOVER))
         .bg(move || {
             if tray.get() {
                 TRACK
@@ -264,7 +332,7 @@ pub fn App() -> impl IntoElement {
         })
         .child(
             text("印匣")
-                .text_size(px(12.0))
+                .text_size(px(TEXT_UI))
                 .font_family(SERIF.family)
                 .text_color(move || {
                     if tray.get() {
@@ -283,24 +351,27 @@ pub fn App() -> impl IntoElement {
             }
         });
 
+    let export_now = move || {
+        let dir = export_dir();
+        let result = ws.with_untracked(|w| w.export_all(&dir));
+        status.set(export_note(&result, &dir));
+    };
     let export = view()
         .px_4()
         .py_1()
-        .rounded(px(6.0))
+        .rounded(px(RADIUS_PANEL))
         .cursor_pointer()
         .bg(VERMILION_FILL)
+        .hover(|s| s.bg(VERMILION_HOVER))
+        .active(|s| s.bg(VERMILION_PRESS))
         .child(
             text("导出 SVG")
-                .text_size(px(12.0))
+                .text_size(px(TEXT_UI))
                 .font_family(SERIF.family)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(0xffffff)),
         )
-        .on_press(move || {
-            let dir = export_dir();
-            let result = ws.with_untracked(|w| w.export_all(&dir));
-            status.set(export_note(&result, &dir));
-        });
+        .on_press(export_now);
 
     let header = view()
         .flex_row()
@@ -317,7 +388,11 @@ pub fn App() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .child(text("誊录").font_family(SERIF.family).text_size(px(18.0)))
+                .child(
+                    text("誊录")
+                        .font_family(SERIF.family)
+                        .text_size(px(TEXT_BRAND)),
+                )
                 .child(samples),
         )
         .child(presets)
@@ -356,8 +431,9 @@ pub fn App() -> impl IntoElement {
                 })
                 .size_full();
             view()
-                .w(px(SOURCE_COLUMN_PX))
-                .flex_shrink_0()
+                .flex_1()
+                .min_w(px(SOURCE_MIN_PX))
+                .max_w(px(SOURCE_MAX_PX))
                 .flex_col()
                 .border_r_1()
                 .border_color(move || theme().border)
@@ -371,7 +447,7 @@ pub fn App() -> impl IntoElement {
                         .py_1()
                         .child(
                             text(move || ws.with(source_meta))
-                                .text_size(px(11.0))
+                                .text_size(px(TEXT_META))
                                 .text_color(move || theme().muted_foreground),
                         )
                         .child(ghost("收起源码").on_press(move || source_open.set(false))),
@@ -409,13 +485,13 @@ pub fn App() -> impl IntoElement {
                 .gap_2()
                 .px_3()
                 .py_2()
-                .rounded(px(6.0))
+                .rounded(px(RADIUS_PANEL))
                 .border_1()
                 .border_color(PAPER_EDGE)
                 .bg(move || theme().background)
                 .child(
                     text("选印")
-                        .text_size(px(11.0))
+                        .text_size(px(TEXT_META))
                         .text_color(move || theme().muted_foreground),
                 )
                 .children(STAMP_BOX.each_ref().map(move |t| {
@@ -425,7 +501,7 @@ pub fn App() -> impl IntoElement {
                 }))
                 .child(
                     text(move || ws.with(tray_hint))
-                        .text_size(px(11.0))
+                        .text_size(px(TEXT_META))
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(ghost("完成").on_press(move || {
@@ -437,11 +513,13 @@ pub fn App() -> impl IntoElement {
 
     let paper = {
         let uris = uris.clone();
-        canvas(move || ws.with(|w| paint(w, &uris, scale)))
-            .w(px(paper_w * scale))
-            .h(px(paper_h * scale))
+        canvas(move || ws.with(|w| paint(w, &uris, scale_rx())))
+            .w(move || px(paper_w * scale_rx()))
+            .h(move || px(paper_h * scale_rx()))
             .test_id("paper")
+            .label(move || format!("纸叶 {:.0}%", scale_rx() * 100.0))
             .on_press(move |e: &PressEvent| {
+                let scale = scale_now();
                 let (x, y) = (e.position.x.0 / scale, e.position.y.0 / scale);
                 let mut jump = None;
                 ws.update(|w| {
@@ -460,6 +538,7 @@ pub fn App() -> impl IntoElement {
             })
             // 鼠标按住移动 = 拖章：第一下命中印章才算开始
             .on_mouse_move(move |e: &MouseEvent| {
+                let scale = scale_now();
                 let (x, y) = (e.position.x.0 / scale, e.position.y.0 / scale);
                 if e.pressed_button.is_none() {
                     drag.set(None);
@@ -501,7 +580,7 @@ pub fn App() -> impl IntoElement {
         )
         .child(
             text(move || ws.with(|w| format!("第 {} / {} 叶", w.leaf() + 1, w.leaves())))
-                .text_size(px(12.0))
+                .text_size(px(TEXT_UI))
                 .text_color(move || theme().muted_foreground),
         )
         .child(
@@ -523,13 +602,13 @@ pub fn App() -> impl IntoElement {
                 .gap_2()
                 .px_3()
                 .py_2()
-                .rounded(px(6.0))
+                .rounded(px(RADIUS_PANEL))
                 .border_1()
                 .border_color(PAPER_EDGE)
                 .bg(move || theme().background)
                 .child(
                     text(move || ws.with(inspector_text))
-                        .text_size(px(11.0))
+                        .text_size(px(TEXT_META))
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(
@@ -555,19 +634,90 @@ pub fn App() -> impl IntoElement {
         },
     );
 
-    let desk = scroll().flex_1().bg(DESK).child(
-        view()
-            .flex_col()
-            .items_center()
-            .gap_3()
-            .px_4()
-            .py_4()
-            .child(expand_row)
-            .child(tray_panel)
-            .child(paper_frame)
-            .child(pager)
-            .child(inspector),
+    // 点案头空白：放下手里的印、取消选中，并让编辑器失焦（之后方向键才能翻叶）
+    let desk = scroll()
+        .flex_1()
+        .flex_grow(2.0)
+        .min_w(px(0.0))
+        .bg(DESK)
+        .on_layout(move |b: &Bounds<Points>| {
+            let (w, h) = (b.size.width.0, b.size.height.0);
+            if desk_size.with_untracked(|d| (d.0 - w).abs() > 0.5 || (d.1 - h).abs() > 0.5) {
+                desk_size.set((w, h));
+            }
+        })
+        .child(
+            view()
+                .w_full()
+                .min_h(move || px(desk_size.get().1))
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .py_4()
+                .on_press(move || {
+                    ws.update(|w| {
+                        w.dismiss_floating();
+                    });
+                    if let Some(api) = ed.api::<EditorApi>() {
+                        api.blur();
+                    }
+                })
+                .child(expand_row)
+                .child(tray_panel)
+                .child(paper_frame)
+                .child(pager)
+                .child(inspector)
+                // 案头下方的空白：撑满剩余高度，点它 = 点案头空白
+                .child(
+                    view()
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(16.0))
+                        .test_id("desk-blank"),
+                ),
+        );
+
+    // ── 快捷键：文本框有焦点时不抢它的键（Esc / Cmd+E 除外，它们编辑器本来不用） ──
+    // Esc 一次剥一层：手里的印 → 印匣面板 → 选中的印；都没有就让编辑器失焦
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: When::Always,
+            ..KeyOptions::default()
+        },
+        move |_| {
+            let mut step = EscapeStep::Nothing;
+            ws.update(|w| step = w.escape_step(tray.get_untracked()));
+            match step {
+                EscapeStep::Tray => tray.set(false),
+                EscapeStep::Nothing => {
+                    if let Some(api) = ed.api::<EditorApi>() {
+                        api.blur();
+                    }
+                }
+                EscapeStep::Armed | EscapeStep::Selection => {}
+            }
+        },
     );
+    on_key("mod+e", move |_| export_now());
+    let not_editing = KeyOptions {
+        when: When::NotEditing,
+        ..KeyOptions::default()
+    };
+    on_key_with("delete", not_editing, move |_| {
+        ws.update(|w| w.remove_selected())
+    });
+    on_key_with("backspace", not_editing, move |_| {
+        ws.update(|w| w.remove_selected())
+    });
+    // 翻叶方向与纸下的 ‹ › 一致：右 / ] 下一叶，左 / [ 上一叶
+    for key in ["right", "]"] {
+        on_key_with(key, not_editing, move |_| ws.update(|w| w.next_leaf()));
+    }
+    for key in ["left", "["] {
+        on_key_with(key, not_editing, move |_| ws.update(|w| w.prev_leaf()));
+    }
 
     // ── 底栏：左 报错优先的双向定位；右 版式 · 叶数 · 印数 + 操作反馈 ──
     let footer = view()
@@ -582,14 +732,14 @@ pub fn App() -> impl IntoElement {
         .border_color(move || theme().border)
         .child(
             text(move || ws.with(footer_left))
-                .text_size(px(11.0))
+                .text_size(px(TEXT_META))
                 .truncate()
                 .flex_1()
                 .text_color(move || theme().muted_foreground),
         )
         .child(
             text(move || footer_right(&ws.with(status_line), &status.get()))
-                .text_size(px(11.0))
+                .text_size(px(TEXT_META))
                 .truncate()
                 .text_color(move || theme().muted_foreground),
         );
@@ -972,5 +1122,43 @@ mod tests {
         // 第 9 行（从 0 起第 8 行）开头是「觀」
         w.set_caret(8, 0);
         assert_eq!(locate_line(&w), "第 1 叶 · 「觀」 · 第 9 行");
+    }
+
+    #[test]
+    fn fit_scale_falls_back_to_the_default_window_before_the_desk_is_measured() {
+        let (paper_w, paper_h) = Workspace::sample().paper_size();
+        assert_eq!(
+            fit_scale(0.0, 0.0, paper_w, paper_h, false),
+            display_scale(paper_w, paper_h)
+        );
+        assert_eq!(
+            fit_scale(0.0, 600.0, paper_w, paper_h, true),
+            display_scale(paper_w, paper_h)
+        );
+    }
+
+    #[test]
+    fn collapsing_the_source_lets_the_paper_grow() {
+        let (paper_w, paper_h) = Workspace::sample().paper_size();
+        // 1100×780 默认窗口：案头约占 2/3 宽，减掉顶底栏约 708 高
+        let open = fit_scale(733.0, 708.0, paper_w, paper_h, false);
+        // 收起源码：案头撑满整个窗口宽
+        let focus = fit_scale(1100.0, 708.0, paper_w, paper_h, true);
+        assert!(open <= FIT_MAX_OPEN && focus <= FIT_MAX_FOCUS);
+        assert!(focus > open, "focus {focus} should beat open {open}");
+        // 放大后依然放得下
+        assert!(paper_w * focus <= 1100.0 - DESK_PAD_X + 1e-3);
+        assert!(paper_h * focus <= 708.0 - DESK_CHROME_Y + 1e-3);
+        assert!(paper_h * open <= 708.0 - DESK_CHROME_Y - DESK_PANEL_ROOM_Y + 1e-3);
+    }
+
+    #[test]
+    fn fit_scale_shrinks_with_the_window_but_never_below_the_floor() {
+        let (paper_w, paper_h) = Workspace::sample().paper_size();
+        let big = fit_scale(1600.0, 1000.0, paper_w, paper_h, false);
+        let small = fit_scale(500.0, 500.0, paper_w, paper_h, false);
+        assert!(small < big);
+        assert_eq!(fit_scale(100.0, 100.0, paper_w, paper_h, false), FIT_MIN);
+        assert!(big <= FIT_MAX_OPEN);
     }
 }

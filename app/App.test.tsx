@@ -262,3 +262,115 @@ test("loads the new sample into the editor and follows its caret", async () => {
   await app.keyboard.press("mod+up");
   await app.waitFor("第 1 / 2 叶");
 });
+
+// ── 阶段 C3：自适应比例、点空白取消选中、快捷键 ──
+// 纸叶画布带无障碍标签「纸叶 NN%」（当前屏幕缩放）；测试里扫一遍取出数值。
+const paperPercent = (app: any): number => {
+  for (let p = 30; p <= 130; p++) {
+    if (app.shows(`label:纸叶 ${p}%`)) return p;
+  }
+  throw new Error("no paper scale label on screen");
+};
+
+// 落一方印并保持它被选中：印匣 → 选印 → 点纸面
+const placeSeal = async (app: any) => {
+  await app.press("印匣");
+  await app.press("压角章");
+  await app.waitFor("点击纸面落印");
+  await app.press("id:paper");
+  await app.waitFor("刻本 · 共 1 叶 · 印 4 方");
+};
+
+test("collapsing the source column lets the paper grow, expanding brings it back", async () => {
+  const app = await launch();
+  const open = paperPercent(app);
+  expect(open).toBeGreaterThan(40);
+  await app.press("收起源码");
+  await app.waitUntil(() => paperPercent(app) > open);
+  const focus = paperPercent(app);
+  expect(focus).toBeGreaterThan(open);
+  await app.press("展开源码");
+  await app.waitUntil(() => paperPercent(app) === open);
+});
+
+test("pressing the blank desk deselects the seal and puts the armed seal down", async () => {
+  const app = await launch();
+  await placeSeal(app);
+  expect(app.texts()).toContain("撤印");
+  await app.press("id:desk-blank");
+  await app.waitUntil(() => !app.texts().includes("撤印"));
+  // 印还在纸上
+  await app.waitFor("刻本 · 共 1 叶 · 印 4 方");
+  // 手里的印：点案头空白放下，印匣面板照旧开着
+  await app.press("压角章");
+  await app.waitFor("点击纸面落印");
+  await app.press("id:desk-blank");
+  await app.waitFor("选一方印，再点纸面落印");
+  expect(app.texts()).toContain("选印");
+  await app.waitFor("刻本 · 共 1 叶 · 印 4 方");
+});
+
+test("Escape peels the armed seal, then the seal box, then the selection", async () => {
+  const app = await launch();
+  await app.press("印匣");
+  await app.press("压角章");
+  await app.waitFor("点击纸面落印");
+  await app.keyboard.press("escape");
+  await app.waitFor("选一方印，再点纸面落印");
+  expect(app.texts()).toContain("选印");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.texts().includes("选印"));
+  // 落一方印后再 Esc：先关面板，再取消选中
+  await placeSeal(app);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.texts().includes("选印"));
+  expect(app.texts()).toContain("撤印");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.texts().includes("撤印"));
+  await app.waitFor("刻本 · 共 1 叶 · 印 4 方");
+});
+
+test("Delete and Backspace remove the selected seal when no editor has focus", async () => {
+  const app = await launch();
+  await placeSeal(app);
+  await app.keyboard.press("delete");
+  await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
+  await app.waitUntil(() => !app.texts().includes("撤印"));
+  // 印匣还开着：直接再选印、落印
+  await app.press("压角章");
+  await app.press("id:paper");
+  await app.waitFor("刻本 · 共 1 叶 · 印 4 方");
+  await app.keyboard.press("backspace");
+  await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
+});
+
+test("arrow keys and brackets turn leaves, but not while the editor has focus", async () => {
+  const app = await launch();
+  await app.press("现代");
+  await app.waitFor("第 1 / 2 叶");
+  await app.keyboard.press("right");
+  await app.waitFor("第 2 / 2 叶");
+  await app.keyboard.press("left");
+  await app.waitFor("第 1 / 2 叶");
+  await app.keyboard.press("]");
+  await app.waitFor("第 2 / 2 叶");
+  await app.keyboard.press("[");
+  await app.waitFor("第 1 / 2 叶");
+  // 点进编辑器：方向键归编辑器，不翻叶
+  await app.type("id:source", "");
+  await app.keyboard.press("right");
+  await app.keyboard.press("]");
+  expect(app.texts()).toContain("第 1 / 2 叶");
+  // Esc 让编辑器失焦，再按才翻叶
+  await app.keyboard.press("escape");
+  await app.keyboard.press("right");
+  await app.waitFor("第 2 / 2 叶");
+});
+
+test("Cmd/Ctrl+E exports the SVGs", async () => {
+  const app = await launch();
+  await app.keyboard.press("mod+e");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.startsWith("刻本 · 共 1 叶 · 印 3 方 · 已导出 ")),
+  );
+});

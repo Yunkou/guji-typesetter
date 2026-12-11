@@ -449,6 +449,19 @@ pub const MAX_STAMP_EM: f32 = 6.0;
 pub const ROTATE_STEP_DEG: f32 = 2.0;
 pub const MAX_TILT_DEG: f32 = 30.0;
 
+/// Esc 剥掉的一层（见 [`Workspace::escape_step`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscapeStep {
+    /// 放下了手里准备盖的印（退出落印态）。
+    Armed,
+    /// 该关印匣面板了（面板状态在 UI 里）。
+    Tray,
+    /// 取消了纸面上选中的印。
+    Selection,
+    /// 没有可剥的层。
+    Nothing,
+}
+
 /// 左文右纸的工作区。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
@@ -645,6 +658,27 @@ impl Workspace {
     /// 取消选中纸面上的印（印本身留着）。
     pub fn deselect(&mut self) {
         self.selected = None;
+    }
+
+    /// 点案头空白：放下手里的印、取消选中；有变化返回 true。
+    pub fn dismiss_floating(&mut self) -> bool {
+        let changed = self.armed.is_some() || self.selected.is_some();
+        self.armed = None;
+        self.selected = None;
+        changed
+    }
+
+    /// Esc 一次只剥最上面一层：手里的印 → 印匣面板（面板在 UI 里，这里只报告）→ 选中的印。
+    pub fn escape_step(&mut self, tray_open: bool) -> EscapeStep {
+        if self.armed.take().is_some() {
+            EscapeStep::Armed
+        } else if tray_open {
+            EscapeStep::Tray
+        } else if self.selected.take().is_some() {
+            EscapeStep::Selection
+        } else {
+            EscapeStep::Nothing
+        }
     }
 
     /// 当前样例、当前预设的版式。
@@ -1789,5 +1823,65 @@ mod tests {
         let mut tj = Workspace::open(Sample::TongjianXu);
         tj.set_preset(Preset::Annotated);
         assert_eq!((tj.paper(), tj.uses_kaishu()), (Paper::Antique, false));
+    }
+    #[test]
+    fn dismiss_floating_puts_down_the_seal_and_clears_the_selection() {
+        let mut w = Workspace::sample();
+        assert!(!w.dismiss_floating());
+        w.arm(1);
+        assert!(w.armed().is_some());
+        assert!(w.dismiss_floating());
+        assert!(w.armed().is_none());
+        w.arm(1);
+        let (pw, ph) = w.page_size();
+        w.click(Point {
+            x: pw * 0.5,
+            y: ph * 0.5,
+        });
+        assert!(w.selected().is_some());
+        assert!(w.dismiss_floating());
+        assert!(w.selected().is_none());
+        assert!(!w.dismiss_floating());
+    }
+
+    #[test]
+    fn escape_peels_one_layer_at_a_time() {
+        let mut w = Workspace::sample();
+        assert_eq!(w.escape_step(false), EscapeStep::Nothing);
+        // 印匣开着、手里有印、纸上有选中的印：先放印，再关面板，最后取消选中
+        w.arm(1);
+        let (pw, ph) = w.page_size();
+        w.click(Point {
+            x: pw * 0.5,
+            y: ph * 0.5,
+        });
+        assert!(w.selected().is_some());
+        w.arm(0);
+        assert_eq!(w.escape_step(true), EscapeStep::Armed);
+        assert!(w.armed().is_none() && w.selected().is_some());
+        assert_eq!(w.escape_step(true), EscapeStep::Tray);
+        assert!(w.selected().is_some());
+        assert_eq!(w.escape_step(false), EscapeStep::Selection);
+        assert!(w.selected().is_none());
+        assert_eq!(w.escape_step(false), EscapeStep::Nothing);
+    }
+
+    #[test]
+    fn clicking_blank_paper_deselects_without_moving_the_caret() {
+        let mut w = Workspace::sample();
+        w.arm(1);
+        let (pw, ph) = w.page_size();
+        let at = Point {
+            x: pw * 0.5,
+            y: ph * 0.5,
+        };
+        assert!(w.click(at).is_none());
+        assert!(w.selected().is_some());
+        let before = w.cursor();
+        // 版心 / 列缝上没有字，也没有印：只取消选中
+        assert!(w.stamp_at(Point { x: 1.0, y: 1.0 }).is_none());
+        assert!(w.click(Point { x: 1.0, y: 1.0 }).is_none());
+        assert!(w.selected().is_none());
+        assert_eq!(w.cursor(), before);
     }
 }
