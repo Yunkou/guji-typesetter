@@ -176,4 +176,11 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 《心经》样例天头 32mm ≈ 4.27em、地脚 24mm = 3.2em，眉批每列 4 字两列、脚注每列 3 字，排布从容，故侧车留白不改。
 预览里批校本（`xinjing-leaf-*`）画全部批注；现代本（`xinjing-modern-leaf-*`）按 `presets.modern.show` 只留脚注。
 
-显示列表里的颜色是语义色 `Color::{Ink, Vermilion, Muted}`，色值由渲染器决定。阶段 4 会给它加 `Item::Stamp`；侧车只提供参数，不承载排版结果。
+显示列表里的颜色是语义色 `Color::{Ink, Vermilion, Muted}`，色值由渲染器决定。
+
+**印章**（阶段 4）：侧车 `overlays` 只提供参数；引擎以 [`StampSpec`] / [`Item::Stamp`] 落到对应叶。
+`BookSpec::place_overlays(&mut DocumentLayout, &[StampSpec], preset)` 按 `visible_in` 过滤预设，
+纸面锚点用版框比例算中心，语义锚点取 `DocumentLayout::anchors` 再加 `dx_em` / `dy_em`（缺锚报错）。
+`guji-svg` 用手写解析器读 `overlays`（引擎零 JSON 依赖），渲染时按 `SvgOptions::stamp_assets`
+把印章 SVG 嵌进 `<g data-stamp=…>`（平移、旋转、透明度、`mix-blend-mode`）。
+批校本预览盖侧车里全部 `visible_in` 含 `annotated` 的章；现代本 `presets.modern.show.overlays = false`，不盖章。

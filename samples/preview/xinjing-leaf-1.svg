@@ -381,5 +381,14 @@
     <text x="508.15" y="675.54" font-size="18">之</text>
     <text x="508.15" y="693.54" font-size="18">相</text>
     <circle cx="512.65" cy="690.66" r="2.16" fill="none" stroke="#c0392b" stroke-width="0.756"/>
+    <g data-stamp="yinshou" opacity="0.9" style="mix-blend-mode:multiply" transform="translate(726.408 148.488) rotate(-2) translate(-33 -33)">
+      <svg xmlns="http://www.w3.org/2000/svg" width="66" height="66" viewBox="0 0 100 100" overflow="visible"><rect x="3" y="3" width="94" height="94" fill="none" stroke="#c0392b" stroke-width="6"/>
+  <text x="72" y="44" font-size="38">般</text><text x="72" y="88" font-size="38">若</text>
+  <text x="28" y="44" font-size="38">心</text><text x="28" y="88" font-size="38">要</text></svg>
+    </g>
+    <g data-stamp="yajiao" opacity="0.85" style="mix-blend-mode:multiply" transform="translate(98.792 619.712) rotate(3) translate(-27 -27)">
+      <svg xmlns="http://www.w3.org/2000/svg" width="54" height="54" viewBox="0 0 100 100" overflow="visible"><ellipse cx="50" cy="50" rx="45" ry="46" fill="none" stroke="#c0392b" stroke-width="6"/>
+  <text x="50" y="47" font-size="36">謄</text><text x="50" y="84" font-size="36">錄</text></svg>
+    </g>
   </g>
 </svg>

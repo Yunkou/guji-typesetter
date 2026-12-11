@@ -277,3 +277,95 @@ fn modern_svg_keeps_only_the_footnote() {
         "现代本保留脚注"
     );
 }
+
+// —— 阶段 4：印章 ——
+
+use guji_svg::parse_overlays;
+use std::collections::BTreeMap;
+
+fn stamp_assets() -> BTreeMap<String, String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    [
+        "stamps/yinshou.svg",
+        "stamps/yajiao.svg",
+        "stamps/luokuan.svg",
+    ]
+    .into_iter()
+    .map(|p| (p.to_owned(), std::fs::read_to_string(root.join(p)).unwrap()))
+    .collect()
+}
+
+fn paper_with_stamps() -> SvgOptions {
+    SvgOptions::new(0.0, 0.0)
+        .with_margins(Margins {
+            top: 32.0 * 4.0,
+            bottom: 24.0 * 4.0,
+            left: 14.0 * 4.0,
+            right: 14.0 * 4.0,
+        })
+        .with_stamp_assets(stamp_assets())
+}
+
+#[test]
+fn sidecar_overlays_match_the_golden_sample() {
+    let json = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/xinjing.tenglu.json"),
+    )
+    .unwrap();
+    let stamps = parse_overlays(&json).unwrap();
+    assert_eq!(
+        stamps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec!["yinshou", "yajiao", "luokuan"]
+    );
+}
+
+#[test]
+fn annotated_svg_embeds_all_three_stamps() {
+    let notes = NoteOptions::all().with_rooms(32.0 / 7.5, 24.0 / 7.5);
+    let options = LayoutOptions::new(PunctMode::Judou)
+        .with_revision(RevisionMode::Annotated)
+        .with_notes(notes)
+        .run_on();
+    let json = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/xinjing.tenglu.json"),
+    )
+    .unwrap();
+    let stamps = parse_overlays(&json).unwrap();
+    let mut layout = book().place_document(&doc(), &options);
+    book()
+        .place_overlays(&mut layout, &stamps, Some("annotated"))
+        .unwrap();
+    let svgs = render_pages(&layout.pages, &paper_with_stamps());
+    let all = svgs.concat();
+    for id in ["yinshou", "yajiao", "luokuan"] {
+        assert!(
+            all.contains(&format!(r#"data-stamp="{id}""#)),
+            "缺印章 {id}"
+        );
+    }
+    // 素材正文嵌进去了
+    assert!(all.contains(">般</text>") || all.contains("般</text>"));
+    assert!(all.contains("mix-blend-mode:multiply"));
+    // 落款章跟锚点走：应在锚点所在叶
+    let spot = layout.anchors.iter().find(|a| a.name == "落款").unwrap();
+    assert!(
+        svgs[spot.page].contains(r#"data-stamp="luokuan""#),
+        "落款章应在第 {} 叶",
+        spot.page + 1
+    );
+}
+
+#[test]
+fn modern_svg_has_no_stamps() {
+    let notes = NoteOptions::all()
+        .with_rooms(32.0 / 7.5, 24.0 / 7.5)
+        .show(false, false, true);
+    let pages = book().layout_document(
+        &doc(),
+        &LayoutOptions::new(PunctMode::Normal)
+            .with_notes(notes)
+            .run_on(),
+    );
+    let all = render_pages(&pages, &paper_with_stamps()).concat();
+    assert!(!all.contains("data-stamp="), "现代本不盖章");
+}

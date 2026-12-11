@@ -12,8 +12,12 @@
 //! 多页：整叶分页（`BookSpec::layout`）产出多份显示列表，用 [`render_pages`] 每页写一份 SVG，
 //! 画布大小取自各页的 `DisplayList::size`。
 
-use guji_engine::{Color, DisplayList, Glyph, Item, Mark, Polygon, Stroke};
+use guji_engine::{Color, DisplayList, Glyph, Item, Mark, Polygon, Stamp, StampBlend, Stroke};
+use std::collections::BTreeMap;
 use std::fmt::Write;
+
+pub mod sidecar;
+pub use sidecar::{SidecarError, parse_overlays};
 
 /// 字形基线在字格里的位置（占字号的比例）。思源宋体 ascent 0.88、descent 0.12，
 /// 把字面放在字格正中。
@@ -58,6 +62,8 @@ pub struct SvgOptions {
     pub muted: String,
     /// CSS `font-family` 回退链
     pub font_family: String,
+    /// 印章素材：侧车相对路径 → SVG 文件全文。缺了就跳过该章。
+    pub stamp_assets: BTreeMap<String, String>,
 }
 
 impl SvgOptions {
@@ -74,6 +80,7 @@ impl SvgOptions {
             font_family:
                 "Source Han Serif SC, Noto Serif CJK SC, Songti SC, STSong, SimSun, Songti TC, serif"
                     .to_owned(),
+            stamp_assets: BTreeMap::new(),
         }
     }
 
@@ -94,6 +101,11 @@ impl SvgOptions {
 
     pub fn with_margins(mut self, margins: Margins) -> Self {
         self.margins = margins;
+        self
+    }
+
+    pub fn with_stamp_assets(mut self, assets: BTreeMap<String, String>) -> Self {
+        self.stamp_assets = assets;
         self
     }
 
@@ -137,6 +149,7 @@ pub fn render(list: &DisplayList, options: &SvgOptions) -> String {
             Item::Stroke(stroke) => frame.stroke(&mut out, stroke),
             Item::Mark(mark) => frame.mark(&mut out, mark),
             Item::Polygon(polygon) => frame.polygon(&mut out, polygon),
+            Item::Stamp(stamp) => frame.stamp(&mut out, stamp),
         }
     }
     out.push_str("  </g>\n</svg>\n");
@@ -256,6 +269,70 @@ impl Frame<'_> {
             points.join(" ")
         );
     }
+
+    /// 嵌入印章 SVG：按中心点平移、旋转、缩放到 `width`×`height`，带透明度与混合。
+    fn stamp(&self, out: &mut String, stamp: &Stamp) {
+        let Some(asset) = self.options.stamp_assets.get(&stamp.asset) else {
+            return;
+        };
+        let (view_box, inner) = match split_svg(asset) {
+            Some(v) => v,
+            None => return,
+        };
+        let cx = self.x(stamp.center.x);
+        let cy = self.y(stamp.center.y);
+        let blend = match stamp.blend {
+            StampBlend::Multiply => "multiply",
+            StampBlend::Normal => "normal",
+        };
+        // 语义色目前只用来强调朱印；素材本身已是朱色，这里不改 fill。
+        let _ = stamp.color;
+        let _ = writeln!(
+            out,
+            r#"    <g data-stamp="{id}" opacity="{opacity}" style="mix-blend-mode:{blend}" transform="translate({cx} {cy}) rotate({rot}) translate({tx} {ty})">"#,
+            id = escape_attr(&stamp.id),
+            opacity = num(stamp.opacity),
+            blend = blend,
+            cx = num(cx),
+            cy = num(cy),
+            rot = num(stamp.rotation_deg),
+            tx = num(-stamp.width / 2.0),
+            ty = num(-stamp.height / 2.0),
+        );
+        let _ = writeln!(
+            out,
+            r#"      <svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{vb}" overflow="visible">{inner}</svg>"#,
+            w = num(stamp.width),
+            h = num(stamp.height),
+            vb = escape_attr(&view_box),
+            inner = inner.trim(),
+        );
+        out.push_str("    </g>\n");
+    }
+}
+
+/// 拆开印章 SVG：`(viewBox, 内部标记)`。失败返回 `None`。
+fn split_svg(svg: &str) -> Option<(String, String)> {
+    let start = svg.find("<svg")?;
+    let after = &svg[start..];
+    let open_end = after.find('>')?;
+    let open_tag = &after[..=open_end];
+    let inner_start = start + open_end + 1;
+    let end = svg.rfind("</svg>")?;
+    if end < inner_start {
+        return None;
+    }
+    let inner = svg[inner_start..end].to_owned();
+    let view_box = attr_value(open_tag, "viewBox").unwrap_or_else(|| "0 0 100 100".to_owned());
+    Some((view_box, inner))
+}
+
+fn attr_value(tag: &str, name: &str) -> Option<String> {
+    let key = format!("{name}=\"");
+    let i = tag.find(&key)?;
+    let rest = &tag[i + key.len()..];
+    let j = rest.find('"')?;
+    Some(rest[..j].to_owned())
 }
 
 /// 最多 3 位小数，去掉多余的 0；不输出 `-0`。

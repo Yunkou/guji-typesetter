@@ -254,6 +254,8 @@ fn paint(page: &DisplayList, grid: &VerticalGrid, cursor: usize, pending: &str) 
                 }
                 path
             }
+            // 印章：阶段 4 由 SVG 写出器嵌入素材；桌面端暂不绘制。
+            Item::Stamp(_) => painter,
         };
     }
 

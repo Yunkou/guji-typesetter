@@ -655,6 +655,12 @@ fn transform(item: &Item, s: f32, dx: f32, dy: f32) -> Item {
             fill: pg.fill,
             stroke: pg.stroke.map(|(c, w)| (c, w * s)),
         }),
+        Item::Stamp(st) => Item::Stamp(crate::Stamp {
+            center: p(st.center),
+            width: st.width * s,
+            height: st.height * s,
+            ..st.clone()
+        }),
     }
 }
 

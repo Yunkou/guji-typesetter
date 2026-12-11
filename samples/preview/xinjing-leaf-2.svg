@@ -78,5 +78,9 @@
     <text x="659.35" y="590.5" font-size="30">敬</text>
     <text x="659.35" y="620.5" font-size="30">書</text>
     <circle cx="666.85" cy="615.7" r="3.6" fill="none" stroke="#c0392b" stroke-width="1.26"/>
+    <g data-stamp="luokuan" opacity="0.9" style="mix-blend-mode:multiply" transform="translate(704.35 669.1) rotate(-1.5) translate(-24 -24)">
+      <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 100 100" overflow="visible"><rect x="2" y="2" width="96" height="96" fill="#c0392b"/>
+  <text x="50" y="46" font-size="40" fill="#f3e9d2">心</text><text x="50" y="88" font-size="40" fill="#f3e9d2">經</text></svg>
+    </g>
   </g>
 </svg>

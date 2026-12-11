@@ -107,12 +107,40 @@ pub struct Polygon {
     pub stroke: Option<(Color, f32)>,
 }
 
+/// 印章与纸色的混合方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StampBlend {
+    /// 正片叠底：墨迹透过印泥
+    #[default]
+    Multiply,
+    Normal,
+}
+
+/// 一枚已落位的印章。素材由渲染器按 `asset` 路径嵌入；引擎只给位置与外观参数。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stamp {
+    pub id: String,
+    /// 印章中心（版框坐标）
+    pub center: Point,
+    pub width: f32,
+    pub height: f32,
+    /// 顺时针倾角（度）
+    pub rotation_deg: f32,
+    pub opacity: f32,
+    pub color: Color,
+    pub blend: StampBlend,
+    /// 相对侧车目录的素材路径
+    pub asset: String,
+    pub z: i32,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Glyph(Glyph),
     Stroke(Stroke),
     Mark(Mark),
     Polygon(Polygon),
+    Stamp(Stamp),
 }
 
 /// 一页的绘制指令。渲染顺序即列表顺序。
@@ -153,6 +181,13 @@ impl DisplayList {
         })
     }
 
+    pub fn stamps(&self) -> impl Iterator<Item = &Stamp> {
+        self.items.iter().filter_map(|item| match item {
+            Item::Stamp(stamp) => Some(stamp),
+            _ => None,
+        })
+    }
+
     /// 「天地」排成的可读文本，按列表顺序。测试用。
     pub fn text(&self) -> String {
         self.glyphs().map(|glyph| glyph.ch).collect()
@@ -186,12 +221,25 @@ mod tests {
                     stroke: None,
                 }),
                 Item::Mark(Mark::new(O, 1.0, false)),
+                Item::Stamp(Stamp {
+                    id: "yinshou".to_owned(),
+                    center: O,
+                    width: 10.0,
+                    height: 10.0,
+                    rotation_deg: 0.0,
+                    opacity: 1.0,
+                    color: Color::Vermilion,
+                    blend: StampBlend::Multiply,
+                    asset: "stamps/yinshou.svg".to_owned(),
+                    z: 10,
+                }),
             ],
         };
         assert_eq!(list.strokes().count(), 1);
         assert_eq!(list.glyphs().count(), 1);
         assert_eq!(list.polygons().count(), 1);
         assert_eq!(list.marks().count(), 1);
+        assert_eq!(list.stamps().count(), 1);
         assert_eq!(list.text(), "天");
     }
 }

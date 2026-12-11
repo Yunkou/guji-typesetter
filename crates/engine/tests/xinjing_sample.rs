@@ -206,3 +206,118 @@ fn notes_switch_off_cleanly() {
     // 批注字数：眉 8 + 侧 9 + 脚 11
     assert_eq!(count(&with) - count(&plain), 28);
 }
+
+// —— 阶段 4：印章 ——
+
+use guji_engine::{StampAnchor, StampBlend, StampSpec};
+
+fn sample_stamps() -> Vec<StampSpec> {
+    vec![
+        StampSpec {
+            id: "yinshou".into(),
+            asset: "stamps/yinshou.svg".into(),
+            width_em: 2.2,
+            height_em: 2.2,
+            rotation_deg: -2.0,
+            opacity: 0.9,
+            color: Color::Vermilion,
+            blend: StampBlend::Multiply,
+            z: 10,
+            anchor: StampAnchor::Page {
+                page: 1,
+                x: 0.06,
+                y: 0.04,
+            },
+            visible_in: vec!["annotated".into()],
+        },
+        StampSpec {
+            id: "yajiao".into(),
+            asset: "stamps/yajiao.svg".into(),
+            width_em: 1.8,
+            height_em: 1.8,
+            rotation_deg: 3.0,
+            opacity: 0.85,
+            color: Color::Vermilion,
+            blend: StampBlend::Multiply,
+            z: 10,
+            anchor: StampAnchor::Page {
+                page: 1,
+                x: 0.94,
+                y: 0.96,
+            },
+            visible_in: vec!["annotated".into(), "baiwen".into()],
+        },
+        StampSpec {
+            id: "luokuan".into(),
+            asset: "stamps/luokuan.svg".into(),
+            width_em: 1.6,
+            height_em: 1.6,
+            rotation_deg: -1.5,
+            opacity: 0.9,
+            color: Color::Vermilion,
+            blend: StampBlend::Multiply,
+            z: 11,
+            anchor: StampAnchor::Semantic {
+                name: "落款".into(),
+                dx_em: -1.0,
+                dy_em: 1.5,
+            },
+            visible_in: vec!["annotated".into()],
+        },
+    ]
+}
+
+#[test]
+fn annotated_preset_gets_three_stamps_on_the_right_leaves() {
+    let book = book();
+    let mut layout = book.place_document(
+        &doc(),
+        &LayoutOptions::new(PunctMode::Judou)
+            .with_revision(RevisionMode::Annotated)
+            .run_on(),
+    );
+    book.place_overlays(&mut layout, &sample_stamps(), Some("annotated"))
+        .unwrap();
+    let (w, h) = book.page_size();
+    let leaf1: Vec<_> = layout.pages[0].stamps().map(|s| s.id.as_str()).collect();
+    assert_eq!(leaf1, vec!["yinshou", "yajiao"]);
+    let yin = layout.pages[0]
+        .stamps()
+        .find(|s| s.id == "yinshou")
+        .unwrap();
+    assert!((yin.center.x - 0.06 * w).abs() < 1e-3);
+    assert!((yin.center.y - 0.04 * h).abs() < 1e-3);
+    let spot = layout.anchors.iter().find(|a| a.name == "落款").unwrap();
+    let luo = layout.pages[spot.page]
+        .stamps()
+        .find(|s| s.id == "luokuan")
+        .expect("落款章应落在锚点所在叶");
+    assert!((luo.center.x - (spot.at.x - 30.0)).abs() < 1e-3);
+    assert!((luo.center.y - (spot.at.y + 45.0)).abs() < 1e-3);
+    // 全书三枚，一枚不少
+    let total: usize = layout.pages.iter().map(|p| p.stamps().count()).sum();
+    assert_eq!(total, 3);
+}
+
+#[test]
+fn modern_preset_gets_no_stamps() {
+    let book = book();
+    let mut layout = book.place_document(
+        &doc(),
+        &LayoutOptions::new(PunctMode::Normal)
+            .with_revision(RevisionMode::Clean)
+            .run_on(),
+    );
+    // 与侧车 presets.modern.show.overlays = false 一致：调用方不 place；
+    // 即便误传 stamps，用 modern 过滤也只剩 visible_in 含 modern 的（样例里没有）
+    book.place_overlays(&mut layout, &sample_stamps(), Some("modern"))
+        .unwrap();
+    assert_eq!(
+        layout
+            .pages
+            .iter()
+            .map(|p| p.stamps().count())
+            .sum::<usize>(),
+        0
+    );
+}
