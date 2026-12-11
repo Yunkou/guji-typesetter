@@ -1,7 +1,7 @@
 {
   "tenglu": 1,
   "source": "tongjian-xu.txt",
-  "meta": { "title": "通鑑紀事本末敘", "edition": "阶段 B3 古籍体例样张", "language": "lzh-Hant" },
+  "meta": { "title": "通鑑紀事本末敘", "edition": "阶段 B4 新基准样张（刻本 + 批校本）", "language": "lzh-Hant" },
   "overlays": [
     {
       "id": "luling",
@@ -16,7 +16,7 @@
       "opacity": 0.92,
       "blend": "multiply",
       "z": 10,
-      "visible_in": ["annotated"]
+      "visible_in": ["keben", "annotated"]
     },
     {
       "id": "chengzhai",
@@ -31,7 +31,7 @@
       "opacity": 0.92,
       "blend": "multiply",
       "z": 10,
-      "visible_in": ["annotated"]
+      "visible_in": ["keben", "annotated"]
     },
     {
       "id": "yang-wanli-yin",
@@ -46,7 +46,7 @@
       "opacity": 0.9,
       "blend": "multiply",
       "z": 11,
-      "visible_in": ["annotated"]
+      "visible_in": ["keben", "annotated"]
     }
   ]
 }

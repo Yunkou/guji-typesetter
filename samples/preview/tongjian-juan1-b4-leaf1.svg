@@ -1,0 +1,475 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="979.8" height="883.8" viewBox="0 0 979.8 883.8">
+  <rect width="100%" height="100%" fill="#ffffff"/>
+  <g font-family="Kaiti TC, STKaiti, BiauKai, Kaiti SC, FZKai-Z03, LXGW WenKai TC, LXGW WenKai, AR PL UKai TW, AR PL UKai CN, Songti TC, Noto Serif CJK TC, Source Han Serif TC, Source Han Serif SC, serif" fill="#1b1612" text-anchor="middle">
+    <line x1="930.6" y1="97.2" x2="49.2" y2="97.2" stroke="#8f252c" stroke-width="2.4" stroke-linecap="round"/>
+    <line x1="49.2" y1="97.2" x2="49.2" y2="810.6" stroke="#8f252c" stroke-width="2.4" stroke-linecap="round"/>
+    <line x1="49.2" y1="810.6" x2="930.6" y2="810.6" stroke="#8f252c" stroke-width="2.4" stroke-linecap="round"/>
+    <line x1="930.6" y1="810.6" x2="930.6" y2="97.2" stroke="#8f252c" stroke-width="2.4" stroke-linecap="round"/>
+    <line x1="882.9" y1="98.4" x2="882.9" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="836.4" y1="98.4" x2="836.4" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="789.9" y1="98.4" x2="789.9" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="743.4" y1="98.4" x2="743.4" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="696.9" y1="98.4" x2="696.9" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="650.4" y1="98.4" x2="650.4" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="603.9" y1="98.4" x2="603.9" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="557.4" y1="98.4" x2="557.4" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="422.4" y1="98.4" x2="422.4" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="375.9" y1="98.4" x2="375.9" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="329.4" y1="98.4" x2="329.4" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="282.9" y1="98.4" x2="282.9" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="236.4" y1="98.4" x2="236.4" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="189.9" y1="98.4" x2="189.9" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="143.4" y1="98.4" x2="143.4" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="96.9" y1="98.4" x2="96.9" y2="809.4" stroke="#cdc6bc" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="510.9" y1="98.4" x2="510.9" y2="809.4" stroke="#8f252c" stroke-width="0.36" stroke-linecap="round"/>
+    <line x1="468.9" y1="98.4" x2="468.9" y2="809.4" stroke="#8f252c" stroke-width="0.36" stroke-linecap="round"/>
+    <polygon points="510.9,240.6 468.9,240.6 468.9,253.2 489.9,247.53 510.9,253.2" fill="#1b1612"/>
+    <polygon points="510.9,610.32 468.9,610.32 468.9,597.72 489.9,603.39 510.9,597.72" fill="#1b1612"/>
+    <text x="489.9" y="285.456" font-size="25.2">通</text>
+    <text x="489.9" y="310.656" font-size="25.2">鑑</text>
+    <text x="489.9" y="335.856" font-size="25.2">紀</text>
+    <text x="489.9" y="361.056" font-size="25.2">事</text>
+    <text x="489.9" y="386.256" font-size="25.2">本</text>
+    <text x="489.9" y="411.456" font-size="25.2">末</text>
+    <text x="489.9" y="436.656" font-size="25.2">卷</text>
+    <text x="489.9" y="461.856" font-size="25.2">一</text>
+    <text x="489.9" y="639.3" font-size="21">一</text>
+    <text x="906.15" y="201.3" font-size="30">通</text>
+    <text x="906.15" y="234.3" font-size="30">鑑</text>
+    <text x="906.15" y="267.3" font-size="30">紀</text>
+    <text x="906.15" y="300.3" font-size="30">事</text>
+    <text x="906.15" y="333.3" font-size="30">本</text>
+    <text x="906.15" y="366.3" font-size="30">末</text>
+    <text x="906.15" y="399.3" font-size="30">卷</text>
+    <text x="906.15" y="432.3" font-size="30">一</text>
+    <circle cx="859.65" cy="156.9" r="9" fill="none" stroke="#b3261e" stroke-width="1.5"/>
+    <circle cx="859.65" cy="156.9" r="3.6" fill="#b3261e"/>
+    <text x="859.65" y="201.3" font-size="30">三</text>
+    <text x="859.65" y="234.3" font-size="30">家</text>
+    <text x="859.65" y="267.3" font-size="30">分</text>
+    <text x="859.65" y="300.3" font-size="30">晉</text>
+    <text x="813.15" y="135.3" font-size="30">初</text>
+    <circle cx="829.05" cy="140.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="813.15" y="168.3" font-size="30">智</text>
+    <text x="813.15" y="201.3" font-size="30">宣</text>
+    <text x="813.15" y="234.3" font-size="30">子</text>
+    <text x="813.15" y="267.3" font-size="30">將</text>
+    <text x="813.15" y="300.3" font-size="30">以</text>
+    <text x="813.15" y="333.3" font-size="30">瑤</text>
+    <text x="813.15" y="366.3" font-size="30">爲</text>
+    <text x="813.15" y="399.3" font-size="30">後</text>
+    <circle cx="829.05" cy="404.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="813.15" y="432.3" font-size="30">智</text>
+    <text x="813.15" y="465.3" font-size="30">果</text>
+    <text x="813.15" y="498.3" font-size="30">曰</text>
+    <circle cx="829.05" cy="503.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="813.15" y="531.3" font-size="30">不</text>
+    <text x="813.15" y="564.3" font-size="30">如</text>
+    <text x="813.15" y="597.3" font-size="30">宵</text>
+    <text x="813.15" y="630.3" font-size="30">也</text>
+    <circle cx="829.05" cy="635.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="813.15" y="663.3" font-size="30">瑤</text>
+    <text x="813.15" y="696.3" font-size="30">之</text>
+    <text x="813.15" y="729.3" font-size="30">賢</text>
+    <text x="813.15" y="762.3" font-size="30">於</text>
+    <text x="813.15" y="795.3" font-size="30">人</text>
+    <text x="766.65" y="135.3" font-size="30">者</text>
+    <text x="766.65" y="168.3" font-size="30">五</text>
+    <circle cx="782.55" cy="173.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="766.65" y="201.3" font-size="30">其</text>
+    <text x="766.65" y="234.3" font-size="30">不</text>
+    <text x="766.65" y="267.3" font-size="30">逮</text>
+    <text x="766.65" y="300.3" font-size="30">者</text>
+    <text x="766.65" y="333.3" font-size="30">一</text>
+    <text x="766.65" y="366.3" font-size="30">也</text>
+    <circle cx="782.55" cy="371.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="766.65" y="399.3" font-size="30">美</text>
+    <text x="766.65" y="432.3" font-size="30">鬢</text>
+    <text x="766.65" y="465.3" font-size="30">長</text>
+    <text x="766.65" y="498.3" font-size="30">大</text>
+    <text x="766.65" y="531.3" font-size="30">則</text>
+    <text x="766.65" y="564.3" font-size="30">賢</text>
+    <circle cx="782.55" cy="569.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="766.65" y="597.3" font-size="30">射</text>
+    <text x="766.65" y="630.3" font-size="30">御</text>
+    <text x="766.65" y="663.3" font-size="30">足</text>
+    <text x="766.65" y="696.3" font-size="30">力</text>
+    <text x="766.65" y="729.3" font-size="30">則</text>
+    <text x="766.65" y="762.3" font-size="30">賢</text>
+    <circle cx="782.55" cy="767.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="766.65" y="795.3" font-size="30">伎</text>
+    <text x="720.15" y="135.3" font-size="30">藝</text>
+    <text x="720.15" y="168.3" font-size="30">畢</text>
+    <text x="720.15" y="201.3" font-size="30">給</text>
+    <text x="720.15" y="234.3" font-size="30">則</text>
+    <text x="720.15" y="267.3" font-size="30">賢</text>
+    <circle cx="736.05" cy="272.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="720.15" y="300.3" font-size="30">巧</text>
+    <text x="720.15" y="333.3" font-size="30">文</text>
+    <text x="720.15" y="366.3" font-size="30">辯</text>
+    <text x="720.15" y="399.3" font-size="30">惠</text>
+    <text x="720.15" y="432.3" font-size="30">則</text>
+    <text x="720.15" y="465.3" font-size="30">賢</text>
+    <circle cx="736.05" cy="470.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="720.15" y="498.3" font-size="30">彊</text>
+    <text x="720.15" y="531.3" font-size="30">毅</text>
+    <text x="720.15" y="564.3" font-size="30">果</text>
+    <text x="720.15" y="597.3" font-size="30">敢</text>
+    <text x="720.15" y="630.3" font-size="30">則</text>
+    <text x="720.15" y="663.3" font-size="30">賢</text>
+    <circle cx="736.05" cy="668.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="720.15" y="696.3" font-size="30">如</text>
+    <text x="720.15" y="729.3" font-size="30">是</text>
+    <text x="720.15" y="762.3" font-size="30">而</text>
+    <text x="720.15" y="795.3" font-size="30">甚</text>
+    <text x="673.65" y="135.3" font-size="30">不</text>
+    <text x="673.65" y="168.3" font-size="30">仁</text>
+    <circle cx="689.55" cy="173.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="673.65" y="201.3" font-size="30">夫</text>
+    <text x="673.65" y="234.3" font-size="30">以</text>
+    <text x="673.65" y="267.3" font-size="30">其</text>
+    <text x="673.65" y="300.3" font-size="30">五</text>
+    <text x="673.65" y="333.3" font-size="30">賢</text>
+    <text x="673.65" y="366.3" font-size="30">陵</text>
+    <text x="673.65" y="399.3" font-size="30">人</text>
+    <text x="673.65" y="432.3" font-size="30">而</text>
+    <text x="673.65" y="465.3" font-size="30">以</text>
+    <text x="673.65" y="498.3" font-size="30">不</text>
+    <text x="673.65" y="531.3" font-size="30">仁</text>
+    <text x="673.65" y="564.3" font-size="30">行</text>
+    <text x="673.65" y="597.3" font-size="30">之</text>
+    <circle cx="689.55" cy="602.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="673.65" y="630.3" font-size="30">其</text>
+    <text x="673.65" y="663.3" font-size="30">誰</text>
+    <text x="673.65" y="696.3" font-size="30">能</text>
+    <text x="673.65" y="729.3" font-size="30">待</text>
+    <text x="673.65" y="762.3" font-size="30">之</text>
+    <circle cx="689.55" cy="767.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="673.65" y="795.3" font-size="30">若</text>
+    <text x="627.15" y="135.3" font-size="30">果</text>
+    <text x="627.15" y="168.3" font-size="30">立</text>
+    <text x="627.15" y="201.3" font-size="30">瑤</text>
+    <text x="627.15" y="234.3" font-size="30">也</text>
+    <circle cx="643.05" cy="239.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="627.15" y="267.3" font-size="30">智</text>
+    <text x="627.15" y="300.3" font-size="30">宗</text>
+    <text x="627.15" y="333.3" font-size="30">必</text>
+    <text x="627.15" y="366.3" font-size="30">滅</text>
+    <circle cx="643.05" cy="371.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="627.15" y="399.3" font-size="30">弗</text>
+    <text x="627.15" y="432.3" font-size="30">聽</text>
+    <circle cx="643.05" cy="437.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="627.15" y="465.3" font-size="30">智</text>
+    <text x="627.15" y="498.3" font-size="30">果</text>
+    <text x="627.15" y="531.3" font-size="30">別</text>
+    <text x="627.15" y="564.3" font-size="30">族</text>
+    <text x="627.15" y="597.3" font-size="30">於</text>
+    <text x="627.15" y="630.3" font-size="30">太</text>
+    <text x="627.15" y="663.3" font-size="30">史</text>
+    <circle cx="643.05" cy="668.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="627.15" y="696.3" font-size="30">爲</text>
+    <text x="627.15" y="729.3" font-size="30">輔</text>
+    <text x="627.15" y="762.3" font-size="30">氏</text>
+    <circle cx="643.05" cy="767.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="580.65" y="135.3" font-size="30">趙</text>
+    <text x="580.65" y="168.3" font-size="30">簡</text>
+    <text x="580.65" y="201.3" font-size="30">子</text>
+    <text x="580.65" y="234.3" font-size="30">之</text>
+    <text x="580.65" y="267.3" font-size="30">子</text>
+    <circle cx="596.55" cy="272.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="580.65" y="300.3" font-size="30">長</text>
+    <text x="580.65" y="333.3" font-size="30">曰</text>
+    <text x="580.65" y="366.3" font-size="30">伯</text>
+    <text x="580.65" y="399.3" font-size="30">魯</text>
+    <circle cx="596.55" cy="404.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="580.65" y="432.3" font-size="30">幼</text>
+    <text x="580.65" y="465.3" font-size="30">曰</text>
+    <text x="580.65" y="498.3" font-size="30">無</text>
+    <text x="580.65" y="531.3" font-size="30">恤</text>
+    <circle cx="596.55" cy="536.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="580.65" y="564.3" font-size="30">將</text>
+    <text x="580.65" y="597.3" font-size="30">置</text>
+    <text x="580.65" y="630.3" font-size="30">後</text>
+    <circle cx="596.55" cy="635.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="580.65" y="663.3" font-size="30">不</text>
+    <text x="580.65" y="696.3" font-size="30">知</text>
+    <text x="580.65" y="729.3" font-size="30">所</text>
+    <text x="580.65" y="762.3" font-size="30">立</text>
+    <circle cx="596.55" cy="767.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="580.65" y="795.3" font-size="30">乃</text>
+    <text x="534.15" y="135.3" font-size="30">書</text>
+    <text x="534.15" y="168.3" font-size="30">訓</text>
+    <text x="534.15" y="201.3" font-size="30">戒</text>
+    <text x="534.15" y="234.3" font-size="30">之</text>
+    <text x="534.15" y="267.3" font-size="30">辭</text>
+    <text x="534.15" y="300.3" font-size="30">於</text>
+    <text x="534.15" y="333.3" font-size="30">二</text>
+    <text x="534.15" y="366.3" font-size="30">簡</text>
+    <circle cx="550.05" cy="371.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="534.15" y="399.3" font-size="30">以</text>
+    <text x="534.15" y="432.3" font-size="30">授</text>
+    <text x="534.15" y="465.3" font-size="30">二</text>
+    <text x="534.15" y="498.3" font-size="30">子</text>
+    <text x="534.15" y="531.3" font-size="30">曰</text>
+    <circle cx="550.05" cy="536.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="534.15" y="564.3" font-size="30">謹</text>
+    <text x="534.15" y="597.3" font-size="30">識</text>
+    <text x="534.15" y="630.3" font-size="30">之</text>
+    <circle cx="550.05" cy="635.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="534.15" y="663.3" font-size="30">三</text>
+    <text x="534.15" y="696.3" font-size="30">年</text>
+    <text x="534.15" y="729.3" font-size="30">而</text>
+    <text x="534.15" y="762.3" font-size="30">問</text>
+    <text x="534.15" y="795.3" font-size="30">之</text>
+    <circle cx="550.05" cy="800.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="445.65" y="135.3" font-size="30">伯</text>
+    <text x="445.65" y="168.3" font-size="30">魯</text>
+    <text x="445.65" y="201.3" font-size="30">不</text>
+    <text x="445.65" y="234.3" font-size="30">能</text>
+    <text x="445.65" y="267.3" font-size="30">舉</text>
+    <text x="445.65" y="300.3" font-size="30">其</text>
+    <text x="445.65" y="333.3" font-size="30">辭</text>
+    <circle cx="461.55" cy="338.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="445.65" y="366.3" font-size="30">求</text>
+    <text x="445.65" y="399.3" font-size="30">其</text>
+    <text x="445.65" y="432.3" font-size="30">簡</text>
+    <circle cx="461.55" cy="437.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="445.65" y="465.3" font-size="30">已</text>
+    <text x="445.65" y="498.3" font-size="30">失</text>
+    <text x="445.65" y="531.3" font-size="30">之</text>
+    <text x="445.65" y="564.3" font-size="30">矣</text>
+    <circle cx="461.55" cy="569.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="445.65" y="597.3" font-size="30">問</text>
+    <text x="445.65" y="630.3" font-size="30">無</text>
+    <text x="445.65" y="663.3" font-size="30">恤</text>
+    <circle cx="461.55" cy="668.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="445.65" y="696.3" font-size="30">誦</text>
+    <text x="445.65" y="729.3" font-size="30">其</text>
+    <text x="445.65" y="762.3" font-size="30">辭</text>
+    <text x="445.65" y="795.3" font-size="30">甚</text>
+    <text x="399.15" y="135.3" font-size="30">習</text>
+    <circle cx="415.05" cy="140.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="399.15" y="168.3" font-size="30">求</text>
+    <text x="399.15" y="201.3" font-size="30">其</text>
+    <text x="399.15" y="234.3" font-size="30">簡</text>
+    <circle cx="415.05" cy="239.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="399.15" y="267.3" font-size="30">出</text>
+    <text x="399.15" y="300.3" font-size="30">諸</text>
+    <text x="399.15" y="333.3" font-size="30">袖</text>
+    <text x="399.15" y="366.3" font-size="30">中</text>
+    <text x="399.15" y="399.3" font-size="30">而</text>
+    <text x="399.15" y="432.3" font-size="30">奏</text>
+    <text x="399.15" y="465.3" font-size="30">之</text>
+    <circle cx="415.05" cy="470.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="399.15" y="498.3" font-size="30">於</text>
+    <text x="399.15" y="531.3" font-size="30">是</text>
+    <text x="399.15" y="564.3" font-size="30">簡</text>
+    <text x="399.15" y="597.3" font-size="30">子</text>
+    <text x="399.15" y="630.3" font-size="30">以</text>
+    <text x="399.15" y="663.3" font-size="30">無</text>
+    <text x="399.15" y="696.3" font-size="30">恤</text>
+    <text x="399.15" y="729.3" font-size="30">爲</text>
+    <text x="399.15" y="762.3" font-size="30">賢</text>
+    <circle cx="415.05" cy="767.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="399.15" y="795.3" font-size="30">立</text>
+    <text x="352.65" y="135.3" font-size="30">以</text>
+    <text x="352.65" y="168.3" font-size="30">爲</text>
+    <text x="352.65" y="201.3" font-size="30">後</text>
+    <circle cx="368.55" cy="206.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="306.15" y="135.3" font-size="30">簡</text>
+    <text x="306.15" y="168.3" font-size="30">子</text>
+    <text x="306.15" y="201.3" font-size="30">使</text>
+    <text x="306.15" y="234.3" font-size="30">尹</text>
+    <text x="306.15" y="267.3" font-size="30">鐸</text>
+    <text x="306.15" y="300.3" font-size="30">爲</text>
+    <text x="306.15" y="333.3" font-size="30">晉</text>
+    <text x="306.15" y="366.3" font-size="30">陽</text>
+    <circle cx="322.05" cy="371.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="306.15" y="399.3" font-size="30">請</text>
+    <text x="306.15" y="432.3" font-size="30">曰</text>
+    <circle cx="322.05" cy="437.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="306.15" y="465.3" font-size="30">以</text>
+    <text x="306.15" y="498.3" font-size="30">爲</text>
+    <text x="306.15" y="531.3" font-size="30">繭</text>
+    <text x="306.15" y="564.3" font-size="30">絲</text>
+    <text x="306.15" y="597.3" font-size="30">乎</text>
+    <circle cx="322.05" cy="602.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="306.15" y="630.3" font-size="30">抑</text>
+    <text x="306.15" y="663.3" font-size="30">爲</text>
+    <text x="306.15" y="696.3" font-size="30">保</text>
+    <text x="306.15" y="729.3" font-size="30">障</text>
+    <text x="306.15" y="762.3" font-size="30">乎</text>
+    <circle cx="322.05" cy="767.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="306.15" y="795.3" font-size="30">簡</text>
+    <text x="259.65" y="135.3" font-size="30">子</text>
+    <text x="259.65" y="168.3" font-size="30">曰</text>
+    <circle cx="275.55" cy="173.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="259.65" y="201.3" font-size="30">保</text>
+    <text x="259.65" y="234.3" font-size="30">障</text>
+    <text x="259.65" y="267.3" font-size="30">哉</text>
+    <circle cx="275.55" cy="272.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="259.65" y="300.3" font-size="30">尹</text>
+    <text x="259.65" y="333.3" font-size="30">鐸</text>
+    <text x="259.65" y="366.3" font-size="30">損</text>
+    <text x="259.65" y="399.3" font-size="30">其</text>
+    <text x="259.65" y="432.3" font-size="30">戶</text>
+    <text x="259.65" y="465.3" font-size="30">數</text>
+    <circle cx="275.55" cy="470.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="259.65" y="498.3" font-size="30">簡</text>
+    <text x="259.65" y="531.3" font-size="30">子</text>
+    <text x="259.65" y="564.3" font-size="30">謂</text>
+    <text x="259.65" y="597.3" font-size="30">無</text>
+    <text x="259.65" y="630.3" font-size="30">恤</text>
+    <text x="259.65" y="663.3" font-size="30">曰</text>
+    <circle cx="275.55" cy="668.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="259.65" y="696.3" font-size="30">晉</text>
+    <text x="259.65" y="729.3" font-size="30">國</text>
+    <text x="259.65" y="762.3" font-size="30">有</text>
+    <text x="259.65" y="795.3" font-size="30">難</text>
+    <circle cx="275.55" cy="800.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="213.15" y="135.3" font-size="30">而</text>
+    <text x="213.15" y="168.3" font-size="30">無</text>
+    <text x="213.15" y="201.3" font-size="30">以</text>
+    <text x="213.15" y="234.3" font-size="30">尹</text>
+    <text x="213.15" y="267.3" font-size="30">鐸</text>
+    <text x="213.15" y="300.3" font-size="30">爲</text>
+    <text x="213.15" y="333.3" font-size="30">少</text>
+    <circle cx="229.05" cy="338.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="213.15" y="366.3" font-size="30">無</text>
+    <text x="213.15" y="399.3" font-size="30">以</text>
+    <text x="213.15" y="432.3" font-size="30">晉</text>
+    <text x="213.15" y="465.3" font-size="30">陽</text>
+    <text x="213.15" y="498.3" font-size="30">爲</text>
+    <text x="213.15" y="531.3" font-size="30">遠</text>
+    <circle cx="229.05" cy="536.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="213.15" y="564.3" font-size="30">必</text>
+    <text x="213.15" y="597.3" font-size="30">以</text>
+    <text x="213.15" y="630.3" font-size="30">爲</text>
+    <text x="213.15" y="663.3" font-size="30">歸</text>
+    <circle cx="229.05" cy="668.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="166.65" y="135.3" font-size="30">及</text>
+    <text x="166.65" y="168.3" font-size="30">智</text>
+    <text x="166.65" y="201.3" font-size="30">宣</text>
+    <text x="166.65" y="234.3" font-size="30">子</text>
+    <text x="166.65" y="267.3" font-size="30">卒</text>
+    <circle cx="182.55" cy="272.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="166.65" y="300.3" font-size="30">智</text>
+    <text x="166.65" y="333.3" font-size="30">襄</text>
+    <text x="166.65" y="366.3" font-size="30">子</text>
+    <text x="166.65" y="399.3" font-size="30">爲</text>
+    <text x="166.65" y="432.3" font-size="30">政</text>
+    <circle cx="182.55" cy="437.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="166.65" y="465.3" font-size="30">與</text>
+    <text x="166.65" y="498.3" font-size="30">韓</text>
+    <text x="166.65" y="531.3" font-size="30">康</text>
+    <text x="166.65" y="564.3" font-size="30">子</text>
+    <circle cx="182.55" cy="569.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="166.65" y="597.3" font-size="30">魏</text>
+    <text x="166.65" y="630.3" font-size="30">桓</text>
+    <text x="166.65" y="663.3" font-size="30">子</text>
+    <text x="166.65" y="696.3" font-size="30">宴</text>
+    <text x="166.65" y="729.3" font-size="30">於</text>
+    <text x="166.65" y="762.3" font-size="30">藍</text>
+    <text x="166.65" y="795.3" font-size="30">臺</text>
+    <circle cx="182.55" cy="800.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="120.15" y="135.3" font-size="30">智</text>
+    <text x="120.15" y="168.3" font-size="30">伯</text>
+    <text x="120.15" y="201.3" font-size="30">戲</text>
+    <text x="120.15" y="234.3" font-size="30">康</text>
+    <text x="120.15" y="267.3" font-size="30">子</text>
+    <text x="120.15" y="300.3" font-size="30">而</text>
+    <text x="120.15" y="333.3" font-size="30">侮</text>
+    <text x="120.15" y="366.3" font-size="30">段</text>
+    <text x="120.15" y="399.3" font-size="30">規</text>
+    <circle cx="136.05" cy="404.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="120.15" y="432.3" font-size="30">智</text>
+    <text x="120.15" y="465.3" font-size="30">國</text>
+    <text x="120.15" y="498.3" font-size="30">聞</text>
+    <text x="120.15" y="531.3" font-size="30">之</text>
+    <circle cx="136.05" cy="536.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="120.15" y="564.3" font-size="30">諫</text>
+    <text x="120.15" y="597.3" font-size="30">曰</text>
+    <circle cx="136.05" cy="602.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="120.15" y="630.3" font-size="30">主</text>
+    <text x="120.15" y="663.3" font-size="30">不</text>
+    <text x="120.15" y="696.3" font-size="30">備</text>
+    <text x="120.15" y="729.3" font-size="30">難</text>
+    <circle cx="136.05" cy="734.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="120.15" y="762.3" font-size="30">難</text>
+    <text x="120.15" y="795.3" font-size="30">必</text>
+    <text x="73.65" y="135.3" font-size="30">至</text>
+    <text x="73.65" y="168.3" font-size="30">矣</text>
+    <circle cx="89.55" cy="173.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="73.65" y="201.3" font-size="30">智</text>
+    <text x="73.65" y="234.3" font-size="30">伯</text>
+    <text x="73.65" y="267.3" font-size="30">曰</text>
+    <circle cx="89.55" cy="272.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="73.65" y="300.3" font-size="30">難</text>
+    <text x="73.65" y="333.3" font-size="30">將</text>
+    <text x="73.65" y="366.3" font-size="30">由</text>
+    <text x="73.65" y="399.3" font-size="30">我</text>
+    <circle cx="89.55" cy="404.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="73.65" y="432.3" font-size="30">我</text>
+    <text x="73.65" y="465.3" font-size="30">不</text>
+    <text x="73.65" y="498.3" font-size="30">爲</text>
+    <text x="73.65" y="531.3" font-size="30">難</text>
+    <circle cx="89.55" cy="536.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="73.65" y="564.3" font-size="30">誰</text>
+    <text x="73.65" y="597.3" font-size="30">敢</text>
+    <text x="73.65" y="630.3" font-size="30">興</text>
+    <text x="73.65" y="663.3" font-size="30">之</text>
+    <circle cx="89.55" cy="668.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="73.65" y="696.3" font-size="30">對</text>
+    <text x="73.65" y="729.3" font-size="30">曰</text>
+    <circle cx="89.55" cy="734.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <text x="73.65" y="762.3" font-size="30">不</text>
+    <text x="73.65" y="795.3" font-size="30">然</text>
+    <circle cx="89.55" cy="800.4" r="3.6" fill="none" stroke="#b3261e" stroke-width="0.66"/>
+    <line x1="795.15" y1="143.7" x2="795.15" y2="236.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="795.15" y1="308.7" x2="795.15" y2="335.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="795.15" y1="407.7" x2="795.15" y2="467.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="795.15" y1="572.7" x2="795.15" y2="599.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="795.15" y1="638.7" x2="795.15" y2="665.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="609.15" y1="176.7" x2="609.15" y2="203.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="609.15" y1="242.7" x2="609.15" y2="269.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="609.15" y1="440.7" x2="609.15" y2="500.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="609.15" y1="704.7" x2="609.15" y2="731.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="562.65" y1="110.7" x2="562.65" y2="203.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="562.65" y1="341.7" x2="562.65" y2="401.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="562.65" y1="473.7" x2="562.65" y2="533.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="427.65" y1="110.7" x2="427.65" y2="170.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="427.65" y1="605.7" x2="427.65" y2="665.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="381.15" y1="539.7" x2="381.15" y2="599.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="381.15" y1="638.7" x2="381.15" y2="698.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="288.15" y1="110.7" x2="288.15" y2="170.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="288.15" y1="209.7" x2="288.15" y2="269.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="288.15" y1="308.7" x2="288.15" y2="368.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="288.15" y1="770.7" x2="288.15" y2="797.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="241.65" y1="110.7" x2="241.65" y2="137.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="241.65" y1="275.7" x2="241.65" y2="335.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="241.65" y1="473.7" x2="241.65" y2="533.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="241.65" y1="572.7" x2="241.65" y2="632.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="241.65" y1="671.7" x2="241.65" y2="698.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="195.15" y1="209.7" x2="195.15" y2="269.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="195.15" y1="407.7" x2="195.15" y2="467.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="148.65" y1="143.7" x2="148.65" y2="236.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="148.65" y1="275.7" x2="148.65" y2="368.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="148.65" y1="473.7" x2="148.65" y2="566.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="148.65" y1="572.7" x2="148.65" y2="665.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="148.65" y1="737.7" x2="148.65" y2="797.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="102.15" y1="110.7" x2="102.15" y2="170.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="102.15" y1="209.7" x2="102.15" y2="269.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="102.15" y1="341.7" x2="102.15" y2="401.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="102.15" y1="407.7" x2="102.15" y2="467.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <line x1="55.65" y1="176.7" x2="55.65" y2="236.1" stroke="#b3261e" stroke-width="0.84" stroke-linecap="round"/>
+    <g data-stamp="jianan" opacity="0.92" style="mix-blend-mode:multiply" transform="translate(906.15 519.9) rotate(0) translate(-9.3 -13.8)">
+      <svg xmlns="http://www.w3.org/2000/svg" width="18.6" height="27.6" viewBox="0 0 70 100" overflow="visible"><ellipse cx="35" cy="50" rx="31" ry="46" fill="none" stroke="#b8302a" stroke-width="5"/>
+  <text x="35" y="47" font-size="34">建</text><text x="35" y="83" font-size="34">安</text></svg>
+    </g>
+    <g data-stamp="jizhong" opacity="0.92" style="mix-blend-mode:multiply" transform="translate(906.15 585.9) rotate(0) translate(-13.2 -13.2)">
+      <svg xmlns="http://www.w3.org/2000/svg" width="26.4" height="26.4" viewBox="0 0 100 100" overflow="visible"><rect x="4" y="4" width="92" height="92" fill="none" stroke="#b8302a" stroke-width="7"/>
+  <text x="50" y="47" font-size="42">機</text><text x="50" y="90" font-size="42">仲</text></svg>
+    </g>
+  </g>
+</svg>

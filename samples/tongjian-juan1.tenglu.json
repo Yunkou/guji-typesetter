@@ -1,0 +1,52 @@
+{
+  "tenglu": 1,
+  "source": "tongjian-juan1.txt",
+  "meta": { "title": "通鑑紀事本末卷一・三家分晉", "edition": "阶段 B4 新基准样张（刻本 + 批校本）", "language": "lzh-Hant" },
+  "overlays": [
+    {
+      "id": "jianan",
+      "kind": "stamp",
+      "label": "引首椭圆朱文印「建安」",
+      "asset": "stamps/jianan.svg",
+      "style": "zhuwen",
+      "color": "#b8302a",
+      "size_em": { "width": 0.62, "height": 0.92 },
+      "anchor": { "type": "cell", "page": 1, "col": 1, "row": 13 },
+      "rotation_deg": 0,
+      "opacity": 0.92,
+      "blend": "multiply",
+      "z": 10,
+      "visible_in": ["keben", "annotated"]
+    },
+    {
+      "id": "jizhong",
+      "kind": "stamp",
+      "label": "朱文方印「機仲」",
+      "asset": "stamps/jizhong.svg",
+      "style": "zhuwen",
+      "color": "#b8302a",
+      "size_em": { "width": 0.88, "height": 0.88 },
+      "anchor": { "type": "cell", "page": 1, "col": 1, "row": 15 },
+      "rotation_deg": 0,
+      "opacity": 0.92,
+      "blend": "multiply",
+      "z": 10,
+      "visible_in": ["keben", "annotated"]
+    },
+    {
+      "id": "yuan-shu-zhi-yin",
+      "kind": "stamp",
+      "label": "白文方印「袁樞之印」",
+      "asset": "stamps/yuan-shu-zhi-yin.svg",
+      "style": "baiwen",
+      "color": "#b8302a",
+      "size_em": { "width": 0.9, "height": 0.9 },
+      "anchor": { "type": "cell", "page": 2, "col": 18, "row": 16 },
+      "rotation_deg": 0,
+      "opacity": 0.9,
+      "blend": "multiply",
+      "z": 11,
+      "visible_in": ["keben", "annotated"]
+    }
+  ]
+}

@@ -21,9 +21,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use guji_engine::{
-    BanxinSpec, BookSpec, DocumentLayout, FrameStyle, GlyphSpot, LayoutOptions, NoteOptions,
-    PageSpec, Point, PunctMode, RevisionMode, RulingKind, RulingSpec, Span, StampAnchor,
-    StampBlend, StampSpec, parse_with_spans,
+    BanxinSpec, BookSpec, Color, DocumentLayout, FrameStyle, GlyphSpot, JudouStyle, LayoutOptions,
+    NoteOptions, PageSpec, Point, PunctMode, RevisionMode, RulingKind, RulingSpec, Span,
+    StampAnchor, StampBlend, StampSpec, parse_with_spans,
 };
 use guji_svg::{Margins, SvgOptions, parse_overlays, render_pages};
 
@@ -45,6 +45,118 @@ pub const SAMPLE_STAMPS: [(&str, &str); 3] = [
     ),
 ];
 
+/// 新基准（阶段 B4）：《通鑑紀事本末・敘》与卷一《三家分晉》，各两叶，侧车印章为列格对齐小印。
+pub const XU_SOURCE: &str = include_str!("../../samples/tongjian-xu.txt");
+pub const XU_SIDECAR: &str = include_str!("../../samples/tongjian-xu.tenglu.json");
+pub const JUAN1_SOURCE: &str = include_str!("../../samples/tongjian-juan1.txt");
+pub const JUAN1_SIDECAR: &str = include_str!("../../samples/tongjian-juan1.tenglu.json");
+/// 《通鑑》两份样例的印章素材（与《心经》三方一起放进每个工作区，切样例不用重载）。
+pub const TONGJIAN_STAMPS: [(&str, &str); 6] = [
+    (
+        "stamps/luling.svg",
+        include_str!("../../samples/stamps/luling.svg"),
+    ),
+    (
+        "stamps/chengzhai.svg",
+        include_str!("../../samples/stamps/chengzhai.svg"),
+    ),
+    (
+        "stamps/yang-wanli-yin.svg",
+        include_str!("../../samples/stamps/yang-wanli-yin.svg"),
+    ),
+    (
+        "stamps/jianan.svg",
+        include_str!("../../samples/stamps/jianan.svg"),
+    ),
+    (
+        "stamps/jizhong.svg",
+        include_str!("../../samples/stamps/jizhong.svg"),
+    ),
+    (
+        "stamps/yuan-shu-zhi-yin.svg",
+        include_str!("../../samples/stamps/yuan-shu-zhi-yin.svg"),
+    ),
+];
+
+/// 内置的三份样例：工具栏一键切换。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sample {
+    /// 黄金样例《般若波羅蜜多心經》：八行十六字乌丝栏批校本。
+    Xinjing,
+    /// 《通鑑紀事本末・敘》（宋 楊萬里）。
+    TongjianXu,
+    /// 《通鑑紀事本末》卷一《三家分晉》開篇。
+    TongjianJuan1,
+}
+
+impl Sample {
+    pub const ALL: [Sample; 3] = [Sample::Xinjing, Sample::TongjianXu, Sample::TongjianJuan1];
+
+    /// 导出文件名前缀。
+    pub fn key(self) -> &'static str {
+        match self {
+            Sample::Xinjing => "xinjing",
+            Sample::TongjianXu => "tongjian-xu",
+            Sample::TongjianJuan1 => "tongjian-juan1",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sample::Xinjing => "《心經》",
+            Sample::TongjianXu => "《通鑑・敘》",
+            Sample::TongjianJuan1 => "《通鑑・卷一》",
+        }
+    }
+
+    pub fn source(self) -> &'static str {
+        match self {
+            Sample::Xinjing => SAMPLE_SOURCE,
+            Sample::TongjianXu => XU_SOURCE,
+            Sample::TongjianJuan1 => JUAN1_SOURCE,
+        }
+    }
+
+    pub fn sidecar(self) -> &'static str {
+        match self {
+            Sample::Xinjing => SAMPLE_SIDECAR,
+            Sample::TongjianXu => XU_SIDECAR,
+            Sample::TongjianJuan1 => JUAN1_SIDECAR,
+        }
+    }
+
+    /// 版心中段的篇名。
+    pub fn title(self) -> &'static str {
+        match self {
+            Sample::Xinjing => "心經",
+            Sample::TongjianXu => "通鑑紀事本末敘",
+            Sample::TongjianJuan1 => "通鑑紀事本末卷一",
+        }
+    }
+
+    pub fn is_tongjian(self) -> bool {
+        !matches!(self, Sample::Xinjing)
+    }
+
+    /// 打开时的预设：《心经》是批校本，《通鑑》直接是刻本。
+    pub fn default_preset(self) -> Preset {
+        if self.is_tongjian() {
+            Preset::Keben
+        } else {
+            Preset::Annotated
+        }
+    }
+
+    /// 导出时排的预设：《心经》保持原来三种（文件名不变），《通鑑》多一份刻本。
+    pub fn presets(self) -> &'static [Preset] {
+        if self.is_tongjian() {
+            &Preset::ALL
+        } else {
+            &Preset::CLASSIC
+        }
+    }
+}
+
 /// 正文字号（引擎单位）。侧车字号 7.5mm，1mm = 4 单位，与 `xinjing_svg` 示例一致。
 pub const FONT: f32 = 30.0;
 const MM: f32 = FONT / 7.5;
@@ -60,20 +172,39 @@ pub const PAPER_MARGINS: Margins = Margins {
     left: SIDE_MM * MM,
 };
 
-/// 侧车里的三个渲染预设。
+/// 刻本（阶段 B4）的纸面留白：天头 24mm、地脚 18mm、左右 12mm（同 `tongjian_b4_svg` 示例）。
+pub const KEBEN_MARGINS: Margins = Margins {
+    top: 24.0 * MM,
+    right: 12.0 * MM,
+    bottom: 18.0 * MM,
+    left: 12.0 * MM,
+};
+
+/// 渲染预设：侧车里的三个，加阶段 B4 的「刻本」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
+    /// 刻本：朱丝栏（深绛单框 + 发丝界行）、白纸楷体、三段式版心 + 扁平墨黑鱼尾、
+    /// 空心细朱圈、书名线 / 专名线、卷首题低格、二级篇题朱色 `◎`、左末列卷尾题。
+    Keben,
     Modern,
     Annotated,
     Baiwen,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 3] = [Preset::Annotated, Preset::Modern, Preset::Baiwen];
+    pub const ALL: [Preset; 4] = [
+        Preset::Keben,
+        Preset::Annotated,
+        Preset::Modern,
+        Preset::Baiwen,
+    ];
+    /// 《心经》侧车原有的三个预设（导出顺序不变）。
+    pub const CLASSIC: [Preset; 3] = [Preset::Annotated, Preset::Modern, Preset::Baiwen];
 
     /// 侧车 `presets` 里的键名，也是印章 `visible_in` 用的名字。
     pub fn key(self) -> &'static str {
         match self {
+            Preset::Keben => "keben",
             Preset::Modern => "modern",
             Preset::Annotated => "annotated",
             Preset::Baiwen => "baiwen",
@@ -82,14 +213,71 @@ impl Preset {
 
     pub fn label(self) -> &'static str {
         match self {
+            Preset::Keben => "刻本",
             Preset::Modern => "现代整理本",
             Preset::Annotated => "古籍批校本",
             Preset::Baiwen => "影刻白文本",
         }
     }
 
-    /// 对应侧车 `presets.<key>` 的 punct / revision / show。
+    /// 某份样例在这个预设下的排版选项。刻本一律是 B4 基准体例；
+    /// 《通鑑》的批校本 / 白文本借用刻本的卷首题、篇题与卷尾题体例。
+    pub fn options_for(self, sample: Sample) -> LayoutOptions {
+        let classical = |options: LayoutOptions| {
+            options
+                .with_heading_indent(2)
+                .with_subheading(1, Some(Color::Vermilion))
+                .with_colophon_indent(5)
+                .with_colophon_left_end()
+        };
+        match (self, sample.is_tongjian()) {
+            (Preset::Keben, _) => keben_options(),
+            (Preset::Annotated, true) => classical(
+                LayoutOptions::new(PunctMode::Judou).with_revision(RevisionMode::Annotated),
+            ),
+            (Preset::Baiwen, true) => classical(LayoutOptions::new(PunctMode::None)),
+            (Preset::Modern, true) => LayoutOptions::new(PunctMode::Normal),
+            _ => self.options(),
+        }
+    }
+
+    /// 某份样例在这个预设下的版式。《通鑑》的批校本 / 白文本沿用刻本的 9 列 × 21 字
+    /// （侧车印章是列格锚点），批校本换回双边乌丝栏与双黑鱼尾版心；现代本 18 列 × 21 字无框。
+    pub fn book_for(self, sample: Sample) -> BookSpec {
+        match (self, sample.is_tongjian()) {
+            (Preset::Keben, _) => keben_book(sample.title()),
+            (Preset::Annotated, true) => tongjian_grid_book()
+                .with_ruling(wusi())
+                .spread(BanxinSpec::new(1.4 * FONT, sample.title())),
+            (Preset::Baiwen, true) => keben_book(sample.title()),
+            (Preset::Modern, true) => {
+                BookSpec::new(PageSpec::new(18, 21, FONT).with_column_pitch_em(1.35)).with_ruling(
+                    RulingSpec::wusi(FONT)
+                        .with_kind(RulingKind::None)
+                        .with_frame(FrameStyle::None),
+                )
+            }
+            _ => self.book(),
+        }
+    }
+
+    /// 刻本是白纸楷体、留白按 B4 基准；其余预设是侧车的仿古纸。
+    pub fn margins(self) -> Margins {
+        match self {
+            Preset::Keben => KEBEN_MARGINS,
+            _ => PAPER_MARGINS,
+        }
+    }
+
+    pub fn is_keben(self) -> bool {
+        matches!(self, Preset::Keben)
+    }
+
+    /// 对应侧车 `presets.<key>` 的 punct / revision / show（《心经》）。
     pub fn options(self) -> LayoutOptions {
+        if self == Preset::Keben {
+            return keben_options();
+        }
         let notes = NoteOptions::all().with_rooms(TOP_MM / 7.5, BOTTOM_MM / 7.5);
         let (punct, revision, notes) = match self {
             Preset::Modern => (
@@ -97,7 +285,7 @@ impl Preset {
                 RevisionMode::Clean,
                 notes.show(false, false, true),
             ),
-            Preset::Annotated => (PunctMode::Judou, RevisionMode::Annotated, notes),
+            Preset::Annotated | Preset::Keben => (PunctMode::Judou, RevisionMode::Annotated, notes),
             Preset::Baiwen => (
                 PunctMode::None,
                 RevisionMode::Clean,
@@ -115,6 +303,7 @@ impl Preset {
     pub fn book(self) -> BookSpec {
         match self {
             Preset::Modern => modern_book(),
+            Preset::Keben => keben_book("心經"),
             Preset::Annotated | Preset::Baiwen => book(),
         }
     }
@@ -128,14 +317,46 @@ impl Preset {
 /// 《心经》样例的版式：八行十六字、四周双边乌丝栏、双黑鱼尾版心（同 `xinjing_svg`）。
 pub fn book() -> BookSpec {
     let grid = PageSpec::new(8, 16, FONT).with_column_pitch_em(1.35);
+    BookSpec::new(grid)
+        .with_ruling(wusi())
+        .spread(BanxinSpec::new(1.6 * FONT, "心經"))
+}
+
+/// 《心经》批校本的双边乌丝栏线宽。
+fn wusi() -> RulingSpec {
     let mut ruling = RulingSpec::wusi(FONT);
     ruling.outer_width = 0.7 * MM;
     ruling.inner_width = 0.25 * MM;
     ruling.gap = 1.2 * MM;
     ruling.line_width = 0.2 * MM;
-    BookSpec::new(grid)
-        .with_ruling(ruling)
-        .spread(BanxinSpec::new(1.6 * FONT, "心經"))
+    ruling
+}
+
+/// B4 基准行款：每半叶 9 列 × 21 字、列距 1.55em、行距 1.10em。
+fn tongjian_grid_book() -> BookSpec {
+    let grid = PageSpec::new(9, 21, FONT)
+        .with_column_pitch_em(1.55)
+        .with_row_pitch_em(1.10);
+    BookSpec::new(grid).with_padding(0.3 * FONT)
+}
+
+/// 刻本版式（与 `crates/svg/examples/support/tongjian_b4.rs` 同参数）：
+/// 深绛单框 + 发丝界行的朱丝栏、三段式版心（中段篇名、下段小号叶码）+ 扁平墨黑鱼尾。
+pub fn keben_book(title: &str) -> BookSpec {
+    tongjian_grid_book()
+        .with_ruling(RulingSpec::zhusi_fine(FONT))
+        .spread(BanxinSpec::three_section(1.4 * FONT, title))
+}
+
+/// 刻本体例：空心细朱圈句读、卷首题低两格、二级篇题朱色 `◎`、左末列卷尾题、朱色书名线 / 专名线。
+pub fn keben_options() -> LayoutOptions {
+    LayoutOptions::new(PunctMode::Judou)
+        .with_judou(JudouStyle::HollowRing)
+        .with_heading_indent(2)
+        .with_subheading(1, Some(Color::Vermilion))
+        .with_colophon_indent(5)
+        .with_colophon_left_end()
+        .with_title_lines(Color::Vermilion)
 }
 
 /// 现代整理本的版式（侧车 `presets.modern.show.ruling = false, banxin = false`）：
@@ -191,6 +412,7 @@ pub const MAX_TILT_DEG: f32 = 30.0;
 /// 左文右纸的工作区。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
+    sample: Sample,
     source: String,
     stamps: Vec<StampSpec>,
     assets: BTreeMap<String, String>,
@@ -211,16 +433,37 @@ pub struct Workspace {
 impl Workspace {
     /// 打开《心经》黄金样例。
     pub fn sample() -> Self {
-        let stamps = parse_overlays(SAMPLE_SIDECAR).expect("样例侧车必须能解析");
-        let assets = SAMPLE_STAMPS
-            .iter()
-            .map(|(path, svg)| (path.to_string(), svg.to_string()))
-            .collect();
-        Self::new(SAMPLE_SOURCE, stamps, assets)
+        Self::open(Sample::Xinjing)
+    }
+
+    /// 打开一份内置样例：它的源文本、侧车印章与默认预设。印章素材是全部样例的合集。
+    pub fn open(sample: Sample) -> Self {
+        let mut ws = Self::new(sample.source(), Vec::new(), builtin_assets());
+        ws.open_sample(sample);
+        ws
+    }
+
+    /// 工具栏切样例：换源文本、侧车印章与默认预设，回到第 1 叶，清掉选印、印匣与光标。
+    pub fn open_sample(&mut self, sample: Sample) {
+        self.sample = sample;
+        self.source = sample.source().to_owned();
+        self.stamps = parse_overlays(sample.sidecar()).expect("样例侧车必须能解析");
+        self.preset = sample.default_preset();
+        self.leaf = 0;
+        self.selected = None;
+        self.armed = None;
+        self.placed = 0;
+        self.caret = None;
+        self.relayout();
+    }
+
+    pub fn current_sample(&self) -> Sample {
+        self.sample
     }
 
     pub fn new(source: &str, stamps: Vec<StampSpec>, assets: BTreeMap<String, String>) -> Self {
         let mut ws = Self {
+            sample: Sample::Xinjing,
             source: source.to_owned(),
             stamps,
             assets,
@@ -354,45 +597,63 @@ impl Workspace {
         };
     }
 
+    /// 当前样例、当前预设的版式。
+    pub fn book(&self) -> BookSpec {
+        self.preset.book_for(self.sample)
+    }
+
     /// 当前预设的页面尺寸（含版框，引擎单位）。
     pub fn page_size(&self) -> (f32, f32) {
-        self.preset.book().page_size()
+        self.book().page_size()
     }
 
-    /// 桌面端纸面（页面 + 留白）的尺寸：取三个预设里最大的一张，
-    /// 切预设时画布不变；更窄的现代本在纸上居中。
+    /// 当前预设的纸面留白。
+    pub fn margins(&self) -> Margins {
+        self.preset.margins()
+    }
+
+    /// 刻本：白纸楷体（画面层据此换纸色与字体）。
+    pub fn is_keben(&self) -> bool {
+        self.preset.is_keben()
+    }
+
+    /// 桌面端纸面（页面 + 留白）的尺寸：取全部样例 × 全部预设里最大的一张，
+    /// 切样例、切预设时画布不变；更小的页面在纸上水平居中、顶着天头。
     pub fn paper_size(&self) -> (f32, f32) {
-        let (w, h) = Preset::ALL
+        Sample::ALL
             .iter()
-            .map(|p| p.book().page_size())
-            .fold((0.0_f32, 0.0_f32), |a, b| (a.0.max(b.0), a.1.max(b.1)));
-        let m = PAPER_MARGINS;
-        (w + m.left + m.right, h + m.top + m.bottom)
+            .flat_map(|&s| Preset::ALL.iter().map(move |&p| (s, p)))
+            .map(|(s, p)| {
+                let (w, h) = p.book_for(s).page_size();
+                let m = p.margins();
+                (w + m.left + m.right, h + m.top + m.bottom)
+            })
+            .fold((0.0_f32, 0.0_f32), |a, b| (a.0.max(b.0), a.1.max(b.1)))
     }
 
-    /// 当前页面在纸上的水平偏移（比最宽的页面窄时居中）。
+    /// 当前页面在纸上的水平偏移（比最宽的纸窄时居中）。
     fn page_offset(&self) -> f32 {
         let (paper_w, _) = self.paper_size();
         let (w, _) = self.page_size();
-        (paper_w - PAPER_MARGINS.left - PAPER_MARGINS.right - w) / 2.0
+        let m = self.margins();
+        (paper_w - m.left - m.right - w) / 2.0
     }
 
     /// 纸面坐标（左上原点、x 向右）→ 版框坐标（右上原点、x 向左）。
     pub fn to_page(&self, x: f32, y: f32) -> Point {
         let (w, _) = self.page_size();
+        let m = self.margins();
         Point {
-            x: PAPER_MARGINS.left + self.page_offset() + w - x,
-            y: y - PAPER_MARGINS.top,
+            x: m.left + self.page_offset() + w - x,
+            y: y - m.top,
         }
     }
 
     /// 版框坐标 → 纸面坐标。
     pub fn to_paper(&self, at: Point) -> (f32, f32) {
         let (w, _) = self.page_size();
-        (
-            PAPER_MARGINS.left + self.page_offset() + w - at.x,
-            at.y + PAPER_MARGINS.top,
-        )
+        let m = self.margins();
+        (m.left + self.page_offset() + w - at.x, at.y + m.top)
     }
 
     /// 当前叶上落在 `at`（版框坐标）的印章，取最上面那枚。
@@ -517,9 +778,10 @@ impl Workspace {
                 return;
             }
         };
-        let book = self.preset.book();
+        let book = self.book();
         self.map_stale = false;
-        let mut layout = book.place_spanned(&doc, Some(&spans), &self.preset.options());
+        let options = self.preset.options_for(self.sample);
+        let mut layout = book.place_spanned(&doc, Some(&spans), &options);
         if self.preset.shows_stamps()
             && let Err(e) = book.place_overlays(&mut layout, &self.stamps, Some(self.preset.key()))
         {
@@ -537,38 +799,54 @@ impl Workspace {
         self.leaf = self.leaf.min(self.leaves() - 1);
     }
 
-    /// SVG 写出器的选项：纸色、留白、印章素材。
+    /// SVG 写出器的选项：纸色、字体、留白、印章素材。刻本是白纸楷体（同 B4 基准预览）。
     pub fn svg_options(&self) -> SvgOptions {
-        SvgOptions::new(0.0, 0.0)
-            .with_margins(PAPER_MARGINS)
+        let base = if self.is_keben() {
+            SvgOptions::kaishu_white(0.0, 0.0)
+        } else {
+            SvgOptions::new(0.0, 0.0)
+        };
+        base.with_margins(self.margins())
             .with_stamp_assets(self.assets.clone())
     }
 
-    /// 导出：三个预设各排一遍，每叶一份 SVG，另写一份侧车 `overlays`。
-    /// 返回写出的文件。导出不改变当前预设。
+    /// 当前预设下每叶一份 SVG（桌面端导出与测试共用）。
+    pub fn render_svgs(&self) -> Vec<String> {
+        render_pages(&self.layout.pages, &self.svg_options())
+    }
+
+    /// 导出：样例的每个预设各排一遍，每叶一份 SVG（`<样例>-<预设>-leaf-<n>.svg`），
+    /// 另写一份侧车 `overlays`。返回写出的文件。导出不改变当前预设。
     pub fn export_all(&self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         std::fs::create_dir_all(dir)?;
         let mut written = Vec::new();
-        for preset in Preset::ALL {
+        let key = self.sample.key();
+        for &preset in self.sample.presets() {
             let mut ws = self.clone();
             ws.set_preset(preset);
             if let Some(error) = ws.error() {
                 return Err(std::io::Error::other(error.to_owned()));
             }
-            for (i, svg) in render_pages(&ws.layout.pages, &ws.svg_options())
-                .iter()
-                .enumerate()
-            {
-                let path = dir.join(format!("xinjing-{}-leaf-{}.svg", preset.key(), i + 1));
+            for (i, svg) in ws.render_svgs().iter().enumerate() {
+                let path = dir.join(format!("{key}-{}-leaf-{}.svg", preset.key(), i + 1));
                 std::fs::write(&path, svg)?;
                 written.push(path);
             }
         }
-        let path = dir.join("xinjing.overlays.json");
+        let path = dir.join(format!("{key}.overlays.json"));
         std::fs::write(&path, overlays_json(&self.stamps))?;
         written.push(path);
         Ok(written)
     }
+}
+
+/// 全部内置印章素材：《心经》三方 + 《通鑑》六方。
+pub fn builtin_assets() -> BTreeMap<String, String> {
+    SAMPLE_STAMPS
+        .iter()
+        .chain(TONGJIAN_STAMPS.iter())
+        .map(|(path, svg)| (path.to_string(), svg.to_string()))
+        .collect()
 }
 
 /// 把印章写回侧车 `overlays` 的 JSON（`{"tenglu":1,"overlays":[…]}`），
@@ -819,11 +1097,15 @@ mod tests {
         let at = Point { x: 123.0, y: -40.0 };
         let (px, py) = ws.to_paper(at);
         assert_eq!(ws.to_page(px, py), at);
-        // 版框右上角在纸面上是 (左留白 + 页宽, 天头)
+        // 版框右上角在纸面上是 (左留白 + 居中偏移 + 页宽, 天头)；纸面取全部样例里最大的一张，
+        // 《心经》在上面水平居中
         let (w, _) = ws.page_size();
+        let (paper_w, _) = ws.paper_size();
+        let offset = (paper_w - PAPER_MARGINS.left - PAPER_MARGINS.right - w) / 2.0;
+        assert!(offset >= 0.0);
         assert_eq!(
             ws.to_paper(Point { x: 0.0, y: 0.0 }),
-            (PAPER_MARGINS.left + w, PAPER_MARGINS.top)
+            (PAPER_MARGINS.left + offset + w, PAPER_MARGINS.top)
         );
     }
 
@@ -1149,5 +1431,198 @@ mod tests {
         };
         assert!(ws.click(at).is_none());
         assert_eq!(ws.stamps().len(), before + 1);
+    }
+
+    // ---- 阶段 B4：多样例切换与刻本预设 ----
+
+    const B4_PREVIEWS: [(Sample, [&str; 2]); 2] = [
+        (
+            Sample::TongjianXu,
+            [
+                include_str!("../../samples/preview/tongjian-xu-b4-leaf1.svg"),
+                include_str!("../../samples/preview/tongjian-xu-b4-leaf2.svg"),
+            ],
+        ),
+        (
+            Sample::TongjianJuan1,
+            [
+                include_str!("../../samples/preview/tongjian-juan1-b4-leaf1.svg"),
+                include_str!("../../samples/preview/tongjian-juan1-b4-leaf2.svg"),
+            ],
+        ),
+    ];
+
+    #[test]
+    fn tongjian_samples_open_as_keben_exactly_like_the_b4_previews() {
+        for (sample, previews) in B4_PREVIEWS {
+            let ws = Workspace::open(sample);
+            assert_eq!(ws.current_sample(), sample);
+            assert_eq!(ws.preset(), Preset::Keben);
+            assert!(ws.is_keben());
+            assert!(ws.error().is_none(), "{:?}", ws.error());
+            assert_eq!(ws.leaves(), 2);
+            let svgs = ws.render_svgs();
+            for (i, want) in previews.iter().enumerate() {
+                assert!(
+                    svgs[i] == *want,
+                    "{} 第 {} 叶与 B4 基准预览不一致",
+                    sample.key(),
+                    i + 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn switching_samples_resets_the_workspace_and_every_preset_still_works() {
+        let mut ws = Workspace::sample();
+        ws.set_preset(Preset::Modern);
+        ws.next_leaf();
+        ws.set_caret(8, 0);
+        ws.open_sample(Sample::TongjianXu);
+        assert_eq!(ws.source(), XU_SOURCE);
+        assert_eq!(ws.preset(), Preset::Keben);
+        assert_eq!(ws.leaf(), 0);
+        assert!(ws.armed().is_none() && ws.selected().is_none() && ws.cursor().is_none());
+        assert_eq!(stamp_ids(&ws), ["luling", "chengzhai", "yang-wanli-yin"]);
+        // 刻本：扁平墨黑双鱼尾、朱色书名线 / 专名线、空心细朱圈
+        let first = &ws.layout().pages[0];
+        assert_eq!(first.polygons().count(), 2);
+        assert!(first.strokes().any(|s| s.color == Color::Vermilion));
+        assert!(first.marks().any(|m| !m.filled));
+        // 同一文本切到现代本：无框无印、标点占格
+        ws.set_preset(Preset::Modern);
+        assert!(ws.error().is_none());
+        assert!(stamp_ids(&ws).is_empty());
+        for page in &ws.layout().pages {
+            assert_eq!(page.strokes().count(), 0);
+            assert_eq!(page.polygons().count(), 0);
+        }
+        let text: String = ws.layout().pages.iter().map(|p| p.text()).collect();
+        assert!(
+            text.contains("子袁子") && text.contains('︽'),
+            "现代本书名号竖排：{text}"
+        );
+        // 白文本：不出标点、不画圈、不盖章
+        ws.set_preset(Preset::Baiwen);
+        assert!(ws.error().is_none());
+        assert_eq!(ws.leaves(), 2);
+        assert!(stamp_ids(&ws).is_empty());
+        assert!(ws.layout().pages.iter().all(|p| p.marks().count() == 0));
+        // 批校本：乌丝栏双黑鱼尾，侧车列格印照落
+        ws.set_preset(Preset::Annotated);
+        assert!(ws.error().is_none(), "{:?}", ws.error());
+        assert_eq!(stamp_ids(&ws).len(), 3);
+        assert_eq!(ws.leaves(), 2);
+        // 卷一
+        ws.open_sample(Sample::TongjianJuan1);
+        assert_eq!(ws.preset(), Preset::Keben);
+        assert_eq!(stamp_ids(&ws), ["jianan", "jizhong", "yuan-shu-zhi-yin"]);
+        let text: String = ws.layout().pages.iter().map(|p| p.text()).collect();
+        assert!(text.contains("三家分晉") && text.contains("趙襄子"));
+        // 回到《心经》：一切照旧
+        ws.open_sample(Sample::Xinjing);
+        assert_eq!(ws.source(), SAMPLE_SOURCE);
+        assert_eq!(ws.preset(), Preset::Annotated);
+        assert_eq!(stamp_ids(&ws), ["yinshou", "yajiao", "luokuan"]);
+        assert_eq!(ws, Workspace::sample());
+    }
+
+    #[test]
+    fn keben_preset_also_sets_the_heart_sutra() {
+        let mut ws = Workspace::sample();
+        ws.set_preset(Preset::Keben);
+        assert!(ws.error().is_none(), "{:?}", ws.error());
+        assert!(ws.is_keben());
+        assert_eq!(ws.margins().top, KEBEN_MARGINS.top);
+        assert!(ws.render_svgs()[0].contains(r##"fill="#ffffff""##), "白纸");
+        let text: String = ws.layout().pages.iter().map(|p| p.text()).collect();
+        assert!(text.contains('觀'));
+    }
+
+    #[test]
+    fn tongjian_leaves_turn_and_locate_both_ways() {
+        let mut ws = Workspace::open(Sample::TongjianJuan1);
+        ws.prev_leaf();
+        assert_eq!(ws.leaf(), 0);
+        ws.next_leaf();
+        ws.next_leaf();
+        assert_eq!(ws.leaf(), 1);
+        // 右 → 左：点第 2 叶上的字，光标跳到它所在的源文本行
+        let target = *ws.layout().source_map.iter().find(|s| s.page == 1).unwrap();
+        let center = Point {
+            x: target.bounds.x + target.bounds.width / 2.0,
+            y: target.bounds.y + target.bounds.height / 2.0,
+        };
+        let (line, _, span) = ws.click(center).unwrap();
+        assert_eq!(span, target.span);
+        assert_eq!(line, ws.source()[..span.start].matches('\n').count() as u32);
+        // 左 → 右：光标放回首段「初」，纸面翻回第 1 叶并高亮它
+        let (line, column) = position_of(&ws, "初，_智宣子_", false);
+        ws.set_caret(line, column);
+        assert_eq!(ws.leaf(), 0);
+        let spot = *ws.highlight().unwrap();
+        assert_eq!(spot_text(&ws, &spot), "初");
+        // 卷尾题在第 2 叶最左列
+        let (line, column) = position_of(&ws, "> 通鑑紀事本末卷一", true);
+        ws.set_caret(line, column + 2);
+        assert_eq!(ws.leaf(), 1);
+        assert_eq!(spot_text(&ws, ws.highlight().unwrap()), "通");
+        // 坐标在刻本留白下也能来回换算
+        let at = Point { x: 321.0, y: 45.0 };
+        let (px, py) = ws.to_paper(at);
+        assert_eq!(ws.to_page(px, py), at);
+    }
+
+    #[test]
+    fn tongjian_seals_select_drag_and_stamp_box_place() {
+        let mut ws = Workspace::open(Sample::TongjianJuan1);
+        let before = center_of(&ws, "jianan");
+        assert!(ws.press(before));
+        assert_eq!(ws.selected().map(|s| s.id.as_str()), Some("jianan"));
+        ws.drag_selected(3.0, 6.0);
+        let after = center_of(&ws, "jianan");
+        assert!((after.x - before.x - 3.0).abs() < 1e-3 && (after.y - before.y - 6.0).abs() < 1e-3);
+        assert!(matches!(
+            ws.selected().unwrap().anchor,
+            StampAnchor::Cell { .. }
+        ));
+        // 印匣落一方，只在刻本可见
+        ws.arm(2);
+        let (w, h) = ws.page_size();
+        ws.press(Point {
+            x: w * 0.75,
+            y: h * 0.9,
+        });
+        assert_eq!(ws.stamps().len(), 4);
+        assert_eq!(ws.stamps()[3].visible_in, ["keben"]);
+        assert_eq!(stamp_ids(&ws).len(), 4);
+        ws.set_preset(Preset::Annotated);
+        assert_eq!(stamp_ids(&ws).len(), 3);
+    }
+
+    #[test]
+    fn tongjian_export_writes_keben_and_every_other_preset() {
+        let dir = std::env::temp_dir().join(format!("tenglu-export-b4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = Workspace::open(Sample::TongjianXu);
+        let files = ws.export_all(&dir).unwrap();
+        let names: Vec<String> = files
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        for preset in ["keben", "annotated", "modern", "baiwen"] {
+            assert!(
+                names.contains(&format!("tongjian-xu-{preset}-leaf-1.svg")),
+                "{names:?}"
+            );
+        }
+        assert!(names.contains(&"tongjian-xu.overlays.json".to_owned()));
+        let keben = std::fs::read_to_string(dir.join("tongjian-xu-keben-leaf-2.svg")).unwrap();
+        assert!(keben == B4_PREVIEWS[0].1[1], "刻本导出就是 B4 基准预览");
+        let json = std::fs::read_to_string(dir.join("tongjian-xu.overlays.json")).unwrap();
+        assert_eq!(parse_overlays(&json).unwrap().len(), 3);
+        assert_eq!(ws.preset(), Preset::Keben, "导出不改当前预设");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

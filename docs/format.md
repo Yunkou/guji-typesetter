@@ -322,3 +322,22 @@ B3 预览：`cargo run -p guji-svg --example tongjian_b3_svg` 生成 `samples/pr
 Canvas 上的印章素材以 `data:image/svg+xml` URI 交给 `Painter::draw_image`，按中心平移、旋转、`global_alpha`、
 `Composite::Multiply` 绘制，与 SVG 写出器的 `<g data-stamp>` 一致。
 
+
+---
+
+## 阶段 B4：新基准四叶与桌面端多样例
+
+**新基准样例**：《通鑑紀事本末・敘》（[`samples/tongjian-xu.txt`](../samples/tongjian-xu.txt)）与卷一《三家分晉》開篇
+（[`samples/tongjian-juan1.txt`](../samples/tongjian-juan1.txt)，自「初，智宣子將以瑤爲後」至「帥韓、魏之甲以攻趙氏」），各恰好两叶；
+侧车 `tongjian-{xu,juan1}.tenglu.json` 各配 3 枚列格锚点（`"type":"cell"`）的列宽内小印，`visible_in: ["keben", "annotated"]`。
+《卷一》第一叶首列卷首题低两格、第二列朱色 `◎` 二级篇题，第二叶正文 17 列排满、最左列是卷尾题「通鑑紀事本末卷一」。
+
+**刻本预设**（`keben`）= B1 视觉层级 + B2 古籍体例 + B3 书名线 / 专名线与印章，参数见
+`crates/svg/examples/support/tongjian_b4.rs`；预览 `samples/preview/tongjian-{xu,juan1}-b4-leaf{1,2}.svg`
+由 `cargo run -p guji-svg --example tongjian_b4_svg` 生成、`crates/svg/tests/tongjian_b4.rs` 钉住。
+
+**桌面端**：工具栏一键切换《心經》/《通鑑・敘》/《通鑑・卷一》三份内置样例（`include_str!` 编进应用），
+切到《通鑑》自动进「刻本」（白纸、系统楷体、朱丝栏、三段式版心、扁平黑鱼尾、空心朱圈、书名 / 专名线），
+仍可切到古籍批校本（同 9 列 × 21 字行款，双边乌丝栏 + 双黑鱼尾）、现代整理本（18 列 × 21 字无框）、影刻白文本对照。
+桌面端刻本渲染与 B4 预览逐字节一致（`app/src/model.rs` 单元测试）。导出文件名为 `<样例>-<预设>-leaf-<n>.svg`，
+《心经》仍只导出原有三种预设、文件名不变。

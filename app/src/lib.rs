@@ -6,7 +6,10 @@
 //!   [`model::Workspace::set_caret`]）。
 //! - **右侧**：整叶古籍预览（乌丝栏、版心、句读、夹注、改字、侧批 / 眉批 / 脚注、印章），
 //!   文字流只读；印章这类空间元素直接在纸面上点选、落印、拖拽、缩放、调倾角。
-//! - **工具栏**：预设一键切换（古籍批校本 / 现代整理本 / 影刻白文本）、翻叶、导出。
+//! - **工具栏**：样例一键切换（《心經》/《通鑑・敘》/《通鑑・卷一》）、
+//!   预设一键切换（刻本 / 古籍批校本 / 现代整理本 / 影刻白文本）、翻叶、导出。
+//!   切到《通鑑》自动进刻本（朱丝栏白纸楷体、三段式版心、扁平黑鱼尾、空心朱圈、书名 / 专名线），
+//!   仍可切到其余三种预设对照同一文本。
 //!
 //! 交互规则都在 [`model::Workspace`]（`cargo test` 钉住），这里只负责把它画到 NSH Canvas、
 //! 把事件翻译成它的方法。排版规则全在 `guji-engine` 里。
@@ -17,7 +20,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use guji_engine::{Color, DisplayList, Item, StampBlend};
-use model::{Preset, ROTATE_STEP_DEG, SAMPLE_SOURCE, SCALE_STEP, STAMP_BOX, Workspace};
+use model::{Preset, ROTATE_STEP_DEG, SAMPLE_SOURCE, SCALE_STEP, STAMP_BOX, Sample, Workspace};
 use nsh_base::{Editor, EditorApi, EditorPosition, EditorSelection, editor, theme};
 use nsh_core::canvas::{CanvasTextBaseline, Composite};
 use nsh_core::element::FontAsset;
@@ -27,8 +30,15 @@ use nsh_core::prelude::*;
 /// 内置字体：思源宋体 SC（SIL OFL 1.1）。
 const SERIF: FontAsset = asset!("fonts/SourceHanSerifSC-Regular.woff2");
 
-/// 纸面（引擎单位）→ 屏幕点的缩放。
+/// 纸面（引擎单位）→ 屏幕点的缩放上限。
 const SCALE: f32 = 0.75;
+/// 纸面在屏幕上的宽度上限（点）：与只有《心经》时的画布一样宽，左文右纸并排放得下。
+const PAPER_MAX_PX: f32 = 585.0;
+
+/// 屏幕缩放：纸面取全部样例里最大的一张（《通鑑》刻本更宽），整体等比缩到 [`PAPER_MAX_PX`] 以内。
+pub fn display_scale(paper_w: f32) -> f32 {
+    SCALE.min(PAPER_MAX_PX / paper_w)
+}
 /// 朱、淡墨、纸色。朱与淡墨不占字格，固定色不随主题走；纸色取侧车 `page.paper.color`。
 const VERMILION: u32 = 0xc0392b;
 const MUTED: u32 = 0x8a8178;
@@ -36,6 +46,9 @@ const CRIMSON: u32 = 0x8f252c;
 const HAIRLINE: u32 = 0xcdc6bc;
 const INK: u32 = 0x1b1612;
 const PAPER: u32 = 0xf3e9d2;
+/// 刻本：白纸、系统楷体（macOS 自带「楷體-繁」）。
+const WHITE: u32 = 0xffffff;
+const KAISHU: &str = "Kaiti TC";
 /// 双向定位的高亮底框：淡琥珀，半透明，压在字下面。
 const AMBER: u32 = 0xf0b429;
 const HIGHLIGHT_ALPHA: f32 = 0.35;
@@ -77,6 +90,32 @@ pub fn App() -> impl IntoElement {
             .collect()
     }));
     let (paper_w, paper_h) = ws.with_untracked(|w| w.paper_size());
+    let scale = display_scale(paper_w);
+    // 左侧源文本编辑器的 API：切样例时换文本，右 → 左时挪光标、滚动、聚焦
+    let ed = component_ref::<Editor>();
+
+    let samples = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(text("样例").text_size(px(12.0)).font_family(SERIF.family))
+        .children(Sample::ALL.map(move |sample| {
+            let on = ws.with(|w| w.current_sample() == sample);
+            chip(sample.label().to_owned(), on).on_press(move || {
+                if ws.with_untracked(|w| w.current_sample() == sample) {
+                    return;
+                }
+                ws.update(|w| w.open_sample(sample));
+                status.set(String::new());
+                // 编辑器换成新样例的源文本（与工作区一致，on_change 回来是空操作），光标放回文首
+                if let Some(api) = ed.api::<EditorApi>() {
+                    api.set_value(sample.source().to_owned());
+                    api.set_selections(vec![EditorSelection::caret(EditorPosition::new(0, 0))]);
+                    api.scroll_to_line(0);
+                }
+            })
+        }));
 
     let toolbar = view()
         .flex_row()
@@ -144,8 +183,7 @@ pub fn App() -> impl IntoElement {
         )
         .child(chip("撤印".into(), false).on_press(move || ws.update(|w| w.remove_selected())));
 
-    // 左侧源文本：NSH Editor。`component_ref` 拿到它的 API，右 → 左时挪光标、滚动、聚焦
-    let ed = component_ref::<Editor>();
+    // 左侧源文本：NSH Editor
     let editor_el = editor()
         .component_ref(&ed)
         .default_value(SAMPLE_SOURCE)
@@ -169,7 +207,7 @@ pub fn App() -> impl IntoElement {
     let editor_box = view()
         .test_id("source")
         .w(px(380.0))
-        .h(px(paper_h * SCALE))
+        .h(px(paper_h * scale))
         .border_1()
         .border_color(move || theme().border)
         .rounded(px(4.0))
@@ -178,12 +216,12 @@ pub fn App() -> impl IntoElement {
 
     let paper = {
         let uris = uris.clone();
-        canvas(move || ws.with(|w| paint(w, &uris)))
-            .w(px(paper_w * SCALE))
-            .h(px(paper_h * SCALE))
+        canvas(move || ws.with(|w| paint(w, &uris, scale)))
+            .w(px(paper_w * scale))
+            .h(px(paper_h * scale))
             .test_id("paper")
             .on_press(move |e: &PressEvent| {
-                let (x, y) = (e.position.x.0 / SCALE, e.position.y.0 / SCALE);
+                let (x, y) = (e.position.x.0 / scale, e.position.y.0 / scale);
                 let mut jump = None;
                 ws.update(|w| {
                     let at = w.to_page(x, y);
@@ -201,7 +239,7 @@ pub fn App() -> impl IntoElement {
             })
             // 鼠标按住移动 = 拖章：第一下命中印章才算开始
             .on_mouse_move(move |e: &MouseEvent| {
-                let (x, y) = (e.position.x.0 / SCALE, e.position.y.0 / SCALE);
+                let (x, y) = (e.position.x.0 / scale, e.position.y.0 / scale);
                 if e.pressed_button.is_none() {
                     drag.set(None);
                     return;
@@ -234,6 +272,7 @@ pub fn App() -> impl IntoElement {
         .p_safe_area()
         .p_4()
         .gap_3()
+        .child(samples)
         .child(toolbar)
         .child(seal_bar)
         .child(
@@ -334,11 +373,11 @@ fn stroke_with(painter: Painter, ink: Color) -> Painter {
 }
 
 /// 把当前叶画到纸面。`fill_text` 的 y 是基线，用 Middle 基线对字格中心。
-fn paint(w: &Workspace, uris: &BTreeMap<String, String>) -> Painter {
+fn paint(w: &Workspace, uris: &BTreeMap<String, String>, scale: f32) -> Painter {
     let (paper_w, paper_h) = w.paper_size();
     let mut painter = Painter::new()
-        .scale(SCALE, SCALE)
-        .fill_color(rgb(PAPER))
+        .scale(scale, scale)
+        .fill_color(rgb(if w.is_keben() { WHITE } else { PAPER }))
         .fill_rect(0.0, 0.0, paper_w, paper_h)
         .text_baseline(CanvasTextBaseline::Middle);
     let Some(page) = w.layout().pages.get(w.leaf()) else {
@@ -391,13 +430,14 @@ fn paint_page(
     uris: &BTreeMap<String, String>,
 ) -> Painter {
     let at = |p: guji_engine::Point| w.to_paper(p);
+    let family = if w.is_keben() { KAISHU } else { SERIF.family };
     let mut current = 0.0;
     for item in &page.items {
         painter = match item {
             Item::Glyph(glyph) => {
                 if glyph.size != current {
                     current = glyph.size;
-                    painter = painter.font(&format!("{current}px '{}'", SERIF.family));
+                    painter = painter.font(&format!("{current}px '{family}'"));
                 }
                 // 字格右上角 → 纸面左上角：取字格左缘
                 let (x, y) = at(guji_engine::Point {
@@ -493,6 +533,33 @@ mod tests {
         assert!(status_line(&w).ends_with("点纸面盖「引首章」"));
         w.set_source("{{");
         assert!(status_line(&w).starts_with("源文本有误"));
+    }
+
+    #[test]
+    fn the_paper_fits_beside_the_editor_for_every_sample() {
+        let (paper_w, paper_h) = Workspace::sample().paper_size();
+        let scale = display_scale(paper_w);
+        assert!(scale <= SCALE && paper_w * scale <= PAPER_MAX_PX + 1e-3);
+        assert!(paper_h * scale < 760.0, "{paper_h}");
+    }
+
+    #[test]
+    fn status_line_follows_sample_switching_and_the_keben_preset() {
+        let mut w = Workspace::open(Sample::TongjianXu);
+        assert_eq!(status_line(&w), "刻本 · 共 2 叶 · 印 3 方");
+        w.set_preset(Preset::Baiwen);
+        assert_eq!(status_line(&w), "影刻白文本 · 共 2 叶 · 印 0 方");
+        w.open_sample(Sample::TongjianJuan1);
+        assert_eq!(status_line(&w), "刻本 · 共 2 叶 · 印 3 方");
+        w.set_caret(10, 0);
+        assert!(
+            locate_line(&w).starts_with("定位：第 1 叶 · "),
+            "{}",
+            locate_line(&w)
+        );
+        w.open_sample(Sample::Xinjing);
+        assert_eq!(status_line(&w), "古籍批校本 · 共 2 叶 · 印 3 方");
+        assert_eq!(locate_line(&w), "定位：点纸面上的字，或在左侧移动光标");
     }
 
     #[test]
