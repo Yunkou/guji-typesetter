@@ -33,10 +33,21 @@ pub struct Stroke {
     pub width: f32,
 }
 
+/// 句读标记：不占格，画在锚字字格的右下角。句是空心圈，读是实心点。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    /// 圆心
+    pub center: Point,
+    pub radius: f32,
+    /// 实心为读（●），空心为句（○）
+    pub filled: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Glyph(Glyph),
     Stroke(Stroke),
+    Mark(Mark),
 }
 
 /// 一页的绘制指令。渲染顺序即列表顺序。
@@ -49,7 +60,14 @@ impl DisplayList {
     pub fn glyphs(&self) -> impl Iterator<Item = &Glyph> {
         self.items.iter().filter_map(|item| match item {
             Item::Glyph(glyph) => Some(glyph),
-            Item::Stroke(_) => None,
+            _ => None,
+        })
+    }
+
+    pub fn marks(&self) -> impl Iterator<Item = &Mark> {
+        self.items.iter().filter_map(|item| match item {
+            Item::Mark(mark) => Some(mark),
+            _ => None,
         })
     }
 
