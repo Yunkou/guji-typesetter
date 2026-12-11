@@ -4,8 +4,8 @@
 //! - `xinjing-leaf-{1,2,…}.svg`：古籍批校本的整叶（阶段 2–4）——直接排 `Document`：
 //!   卷首题 + 署名夹注、句读、双行夹注、校改显痕、朱色侧批与眉批、地脚墨色脚注、
 //!   四周双边乌丝栏、双黑鱼尾版心，并按侧车落下引首 / 压角 / 落款章
-//! - `xinjing-modern-leaf-{1,2,…}.svg`：现代标点（避头尾 + 挤压）+ 净本，同一套乌丝栏与版心；
-//!   按侧车 `presets.modern.show` 只留脚注、不盖印章
+//! - `xinjing-modern-leaf-{1,2,…}.svg`：现代标点（避头尾 + 挤压）+ 净本，无版框、无界行、无版心
+//!   （`presets.modern.show.ruling / banxin = false`，单页连续 16 列）；只留夹注与脚注、不盖印章
 //! - `xinjing-baiwen-leaf-{1,2,…}.svg`：影刻白文本——无标点、净本、不画批注，只盖压角章
 //!
 //! ```sh
@@ -14,8 +14,8 @@
 //! ```
 
 use guji_engine::{
-    BanxinSpec, BookSpec, DisplayList, LayoutOptions, NoteOptions, PageSpec, PunctMode,
-    RevisionMode, RevisionView, RulingSpec, VerticalGrid, parse,
+    BanxinSpec, BookSpec, DisplayList, FrameStyle, LayoutOptions, NoteOptions, PageSpec, PunctMode,
+    RevisionMode, RevisionView, RulingKind, RulingSpec, VerticalGrid, parse,
 };
 use guji_svg::{Margins, SvgOptions, parse_overlays, render, render_pages};
 use std::collections::BTreeMap;
@@ -88,7 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     write_leaves(&annotated_layout.pages, &paper, &out_dir, "xinjing-leaf")?;
 
     // 现代本：presets.modern.show.overlays = false → 不盖章
-    let modern_pages = book().layout_document(&doc, &modern);
+    let modern_pages = modern_book().layout_document(&doc, &modern);
     write_leaves(&modern_pages, &paper, &out_dir, "xinjing-modern-leaf")?;
 
     // 影刻白文本：presets.baiwen —— 无标点、净本、不画批注，只盖 visible_in 含 baiwen 的章
@@ -168,4 +168,13 @@ fn book() -> BookSpec {
     BookSpec::new(grid)
         .with_ruling(ruling)
         .spread(BanxinSpec::new(1.6 * FONT, "心經"))
+}
+
+/// 现代整理本：无版框、无界行、无版心，单页连续 16 列 × 16 字（与筒子页 8 + 8 列同容量）。
+fn modern_book() -> BookSpec {
+    BookSpec::new(PageSpec::new(16, 16, FONT).with_column_pitch_em(1.35)).with_ruling(
+        RulingSpec::wusi(FONT)
+            .with_kind(RulingKind::None)
+            .with_frame(FrameStyle::None),
+    )
 }

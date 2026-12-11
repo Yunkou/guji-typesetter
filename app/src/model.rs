@@ -12,8 +12,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use guji_engine::{
-    BanxinSpec, BookSpec, Document, DocumentLayout, LayoutOptions, NoteOptions, PageSpec, Point,
-    PunctMode, RevisionMode, RulingSpec, StampAnchor, StampBlend, StampSpec, parse,
+    BanxinSpec, BookSpec, Document, DocumentLayout, FrameStyle, LayoutOptions, NoteOptions,
+    PageSpec, Point, PunctMode, RevisionMode, RulingKind, RulingSpec, StampAnchor, StampBlend,
+    StampSpec, parse,
 };
 use guji_svg::{Margins, SvgOptions, parse_overlays, render_pages};
 
@@ -100,6 +101,15 @@ impl Preset {
             .run_on()
     }
 
+    /// 对应侧车 `show.ruling / show.banxin` 的版式：
+    /// 现代本无框无界行无版心（`HalfLeaf`），其余两个仍是双边乌丝栏筒子页。
+    pub fn book(self) -> BookSpec {
+        match self {
+            Preset::Modern => modern_book(),
+            Preset::Annotated | Preset::Baiwen => book(),
+        }
+    }
+
     /// `show.overlays`：现代本不盖章。
     pub fn shows_stamps(self) -> bool {
         !matches!(self, Preset::Modern)
@@ -117,6 +127,18 @@ pub fn book() -> BookSpec {
     BookSpec::new(grid)
         .with_ruling(ruling)
         .spread(BanxinSpec::new(1.6 * FONT, "心經"))
+}
+
+/// 现代整理本的版式（侧车 `presets.modern.show.ruling = false, banxin = false`）：
+/// 单页连续 16 列 × 16 字、列距 1.35em——与筒子页 8 + 8 列同容量，同一份《心经》仍是两叶；
+/// 不画版框、界行与鱼尾版心，只留正文、夹注与地脚脚注。
+pub fn modern_book() -> BookSpec {
+    let grid = PageSpec::new(16, 16, FONT).with_column_pitch_em(1.35);
+    BookSpec::new(grid).with_ruling(
+        RulingSpec::wusi(FONT)
+            .with_kind(RulingKind::None)
+            .with_frame(FrameStyle::None),
+    )
 }
 
 /// 印匣里的一方印：可以反复盖到纸面上。
@@ -272,23 +294,34 @@ impl Workspace {
         };
     }
 
-    /// 页面尺寸（含版框，引擎单位）。
+    /// 当前预设的页面尺寸（含版框，引擎单位）。
     pub fn page_size(&self) -> (f32, f32) {
-        book().page_size()
+        self.preset.book().page_size()
     }
 
-    /// 整张纸（页面 + 留白）的尺寸。
+    /// 桌面端纸面（页面 + 留白）的尺寸：取三个预设里最大的一张，
+    /// 切预设时画布不变；更窄的现代本在纸上居中。
     pub fn paper_size(&self) -> (f32, f32) {
-        let (w, h) = self.page_size();
+        let (w, h) = Preset::ALL
+            .iter()
+            .map(|p| p.book().page_size())
+            .fold((0.0_f32, 0.0_f32), |a, b| (a.0.max(b.0), a.1.max(b.1)));
         let m = PAPER_MARGINS;
         (w + m.left + m.right, h + m.top + m.bottom)
+    }
+
+    /// 当前页面在纸上的水平偏移（比最宽的页面窄时居中）。
+    fn page_offset(&self) -> f32 {
+        let (paper_w, _) = self.paper_size();
+        let (w, _) = self.page_size();
+        (paper_w - PAPER_MARGINS.left - PAPER_MARGINS.right - w) / 2.0
     }
 
     /// 纸面坐标（左上原点、x 向右）→ 版框坐标（右上原点、x 向左）。
     pub fn to_page(&self, x: f32, y: f32) -> Point {
         let (w, _) = self.page_size();
         Point {
-            x: PAPER_MARGINS.left + w - x,
+            x: PAPER_MARGINS.left + self.page_offset() + w - x,
             y: y - PAPER_MARGINS.top,
         }
     }
@@ -296,7 +329,10 @@ impl Workspace {
     /// 版框坐标 → 纸面坐标。
     pub fn to_paper(&self, at: Point) -> (f32, f32) {
         let (w, _) = self.page_size();
-        (PAPER_MARGINS.left + w - at.x, at.y + PAPER_MARGINS.top)
+        (
+            PAPER_MARGINS.left + self.page_offset() + w - at.x,
+            at.y + PAPER_MARGINS.top,
+        )
     }
 
     /// 当前叶上落在 `at`（版框坐标）的印章，取最上面那枚。
@@ -419,7 +455,7 @@ impl Workspace {
                 return;
             }
         };
-        let book = book();
+        let book = self.preset.book();
         let mut layout = book.place_document(&doc, &self.preset.options());
         if self.preset.shows_stamps()
             && let Err(e) = book.place_overlays(&mut layout, &self.stamps, Some(self.preset.key()))
@@ -593,6 +629,43 @@ mod tests {
         );
         ws.set_preset(Preset::Annotated);
         assert_eq!(stamp_ids(&ws).len(), 3);
+    }
+
+    #[test]
+    fn modern_preset_is_bare_two_leaves_with_text_jiazhu_and_footnote() {
+        let mut ws = Workspace::sample();
+        ws.set_preset(Preset::Modern);
+        assert!(ws.error().is_none());
+        assert_eq!(ws.leaves(), 2, "16 列 × 16 字与筒子页同容量，仍是两叶");
+        for page in &ws.layout().pages {
+            assert_eq!(page.strokes().count(), 0, "无版框、无界行");
+            assert_eq!(page.polygons().count(), 0, "无鱼尾");
+        }
+        let text: String = ws.layout().pages.iter().map(|p| p.text()).collect();
+        for want in ['觀', '謂'] {
+            assert!(text.contains(want));
+        }
+        let small = ws
+            .layout()
+            .pages
+            .iter()
+            .flat_map(|p| p.glyphs())
+            .filter(|g| g.size < FONT * 0.7)
+            .count();
+        assert!(small > 0, "夹注与脚注都在");
+        // 现代本比筒子页窄，在固定纸面上居中，坐标仍能来回换算
+        let (w, _) = ws.page_size();
+        let (paper_w, _) = ws.paper_size();
+        assert!(w < paper_w - PAPER_MARGINS.left - PAPER_MARGINS.right);
+        let at = Point { x: 77.0, y: 12.0 };
+        let (px, py) = ws.to_paper(at);
+        assert_eq!(ws.to_page(px, py), at);
+        let (left, _) = ws.to_paper(Point { x: w, y: 0.0 });
+        let (right, _) = ws.to_paper(Point { x: 0.0, y: 0.0 });
+        assert!(
+            ((left - PAPER_MARGINS.left) - (paper_w - PAPER_MARGINS.right - right)).abs() < 1e-3,
+            "左右留白对称"
+        );
     }
 
     #[test]
@@ -799,6 +872,8 @@ mod tests {
         assert!(annotated.contains("data-stamp"));
         let modern = std::fs::read_to_string(dir.join("xinjing-modern-leaf-1.svg")).unwrap();
         assert!(!modern.contains("data-stamp"));
+        assert!(!modern.contains("<line") && !modern.contains("<polygon"));
+        assert!(modern.contains('觀'));
         assert_eq!(ws.preset(), Preset::Annotated, "导出不改当前预设");
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -690,6 +690,39 @@ mod tests {
         assert_eq!(page.polygons().count(), 0);
     }
 
+    /// 无框、无界行、无版心的单页（现代整理本）。
+    fn bare() -> BookSpec {
+        BookSpec::new(PageSpec::new(6, 4, 10.0).with_column_pitch(12.0))
+            .with_ruling(
+                ruling()
+                    .with_kind(RulingKind::None)
+                    .with_frame(FrameStyle::None),
+            )
+            .with_padding(2.0)
+    }
+
+    #[test]
+    fn bare_half_leaf_skeleton_is_only_a_size() {
+        let b = bare();
+        assert_eq!(b.halves(), 1);
+        assert_eq!(b.banxin_width(), 0.0);
+        // 6 列 × 12 宽，4 格 × 10 高 + 上下留白 2×2；没有版框厚度
+        assert_eq!(b.page_size(), (72.0, 44.0));
+        assert_eq!(b.cells_per_page(), 24);
+        assert_eq!(b.cell_origin(0), Some(Point { x: 1.0, y: 2.0 }));
+        assert_eq!(b.cell_origin(24), None);
+        let page = b.skeleton(1);
+        assert_eq!(page.size, Some((72.0, 44.0)));
+        assert!(page.items.is_empty(), "0 条线、0 个鱼尾、0 个字");
+        assert_eq!(page.strokes().count(), 0);
+        assert_eq!(page.polygons().count(), 0);
+        // 即便带着版心规格也不会画
+        let mut with = b.clone();
+        with.banxin = Some(BanxinSpec::new(16.0, "心經"));
+        assert!(with.skeleton(1).items.is_empty());
+        assert_eq!(with.page_size(), b.page_size());
+    }
+
     #[test]
     fn half_leaf_never_draws_banxin() {
         let b = half_leaf();

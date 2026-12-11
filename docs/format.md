@@ -95,6 +95,13 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 `column_pitch_em` 是列距（相邻两列中线距离，含界行与留白）占字号的倍数，对应引擎 `PageSpec::with_column_pitch_em`；字在列内居中。
 `leaf.layout`：`folded`（筒子页，引擎 `LeafLayout::Spread`：右半叶 → 版心 → 左半叶）/ `single`（单半叶，`LeafLayout::HalfLeaf`，不画版心）。
 
+**现代整理本的版式**：`presets.modern.show.ruling = false, banxin = false` 时，不再借用筒子页，而是排成
+无框、无界行、无版心的单页——`LeafLayout::HalfLeaf` + `RulingKind::None` + `FrameStyle::None` + `banxin: None`，
+此时 `BookSpec::skeleton` 只产出页面尺寸，0 条线、0 个鱼尾。《心经》样例取 16 列 × 16 字、列距 1.35em（648 × 495 引擎单位），
+与筒子页 8 + 8 列同容量，所以仍是两叶（现代标点占格，第一叶正文 240 字、第二叶 96 字，不留孤字）；
+没有版心也就没有叶码。桌面端画布取三个预设里最大的一张纸，现代本较窄、在纸上左右居中。
+引擎里对应 `modern_book()`（`app/src/model.rs`、`crates/svg/examples/xinjing_svg.rs`）。
+
 ### `ruling`（乌丝栏）
 
 - `frame`：版框。`style` 为 `double`（四周双边）/ `double_sides`（左右双边、上下单边）/ `single` / `none`，另有外框粗、内框粗、间距、颜色。
@@ -175,6 +182,7 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 句读模式下批注里的标点同样变成小号圈点；现代标点模式下保留竖排标点，且结束类标点不落短列列首（能挂则挂在上一列末，否则连同前一字推到新列）。
 《心经》样例天头 32mm ≈ 4.27em、地脚 24mm = 3.2em，眉批每列 4 字两列、脚注每列 3 字，排布从容，故侧车留白不改。
 预览里批校本（`xinjing-leaf-*`）画全部批注；现代本（`xinjing-modern-leaf-*`）按 `presets.modern.show` 只留脚注。
+`HalfLeaf` 单页没有半叶分界：眉批、脚注的避让边界就是整页宽，不会被截断或越出页宽。
 
 显示列表里的颜色是语义色 `Color::{Ink, Vermilion, Muted}`，色值由渲染器决定。
 
@@ -191,7 +199,7 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 | 操作 | 落在哪 | 规则 |
 | --- | --- | --- |
 | 左侧编辑源文本 | 文字流 | 每次改动重新 `parse` + `place_document` + `place_overlays`；写坏（解析错误、缺语义锚点）时状态栏报行号 / 印章 id，右侧保留上一版 |
-| 预设切换 | `presets` | 古籍批校本（judou + marked + 全部批注 + 盖章）/ 现代整理本（normal + revised + 只留脚注 + 不盖章）/ 影刻白文本（none + revised + 不画批注 + 盖 `visible_in` 含 `baiwen` 的章） |
+| 预设切换 | `presets` | 古籍批校本（judou + marked + 全部批注 + 盖章）/ 现代整理本（normal + revised + 只留脚注 + 不盖章；无框无界行无版心的单页）/ 影刻白文本（none + revised + 不画批注 + 盖 `visible_in` 含 `baiwen` 的章） |
 | 翻叶 | — | 上一叶 / 下一叶，夹在已排叶数内；重排后叶数变少会自动收回 |
 | 印匣落印 | `overlays` | 印匣选一方印，点纸面即落下：纸面锚点（当前叶、版框比例）、`visible_in` 为当前预设；盖一次就收回印匣 |
 | 点选 / 拖拽 | `overlays[].anchor` | 点中印章即选中（朱色虚线框）；按住拖动平移。锚点类型不变：纸面锚点改比例，语义锚点改 `dx_em / dy_em`，落款章仍跟着落款走 |

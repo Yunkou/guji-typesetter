@@ -278,6 +278,71 @@ fn modern_svg_keeps_only_the_footnote() {
     );
 }
 
+/// 现代整理本：无版框、无界行、无版心，单页连续 16 列 × 16 字。
+fn modern_book() -> BookSpec {
+    use guji_engine::{FrameStyle, RulingKind, RulingSpec};
+    BookSpec::new(PageSpec::new(16, 16, 30.0).with_column_pitch_em(1.35)).with_ruling(
+        RulingSpec::wusi(30.0)
+            .with_kind(RulingKind::None)
+            .with_frame(FrameStyle::None),
+    )
+}
+
+#[test]
+fn modern_leaf_svg_is_bare_but_keeps_body_jiazhu_and_footnote() {
+    let notes = NoteOptions::all()
+        .with_rooms(32.0 / 7.5, 24.0 / 7.5)
+        .show(false, false, true);
+    let pages = modern_book().layout_document(
+        &doc(),
+        &LayoutOptions::new(PunctMode::Normal)
+            .with_notes(notes)
+            .run_on(),
+    );
+    assert_eq!(pages.len(), 2, "与筒子页同容量：仍是两叶");
+    let svgs = render_pages(
+        &pages,
+        &SvgOptions::new(0.0, 0.0).with_margins(Margins {
+            top: 128.0,
+            bottom: 96.0,
+            left: 56.0,
+            right: 56.0,
+        }),
+    );
+    for svg in &svgs {
+        assert!(!svg.contains("<line"), "无版框、无界行");
+        assert!(!svg.contains("<polygon"), "无鱼尾");
+        assert!(!svg.contains("data-stamp="));
+    }
+    let all = svgs.concat();
+    assert!(all.contains(">觀</text>") && all.contains(">波</text>"));
+    assert!(all.contains(r#"font-size="13.8">"#), "双行夹注 0.46em");
+    assert!(all.contains(r#"font-size="18">謂</text>"#), "地脚脚注");
+    // 正文一字不丢
+    let body: usize = pages
+        .iter()
+        .map(|p| p.glyphs().filter(|g| g.size == 30.0).count())
+        .sum();
+    assert!(body >= 250, "{body}");
+    // 页宽：16 列 × 1.35em，没有版框也没有版心
+    assert_eq!(
+        pages[0].size,
+        Some((16.0 * 1.35 * 30.0, 16.0 * 30.0 + 2.0 * 7.5))
+    );
+    // 脚注留在地脚、字都在页宽之内
+    for page in &pages {
+        let (w, h) = page.size.unwrap();
+        for g in page.glyphs() {
+            assert!(
+                g.origin.x >= -1e-3 && g.origin.x + g.size <= w + 1e-3,
+                "{}",
+                g.ch
+            );
+            assert!(g.origin.y + g.size <= h + 96.0 + 1e-3, "{}", g.ch);
+        }
+    }
+}
+
 // —— 阶段 4：印章 ——
 
 use guji_svg::parse_overlays;

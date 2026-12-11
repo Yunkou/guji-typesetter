@@ -1214,6 +1214,81 @@ mod tests {
         assert_eq!(pages.iter().map(|p| big(p).len()).sum::<usize>(), 30);
     }
 
+    // —— 现代整理本：无框无界行无版心的单页 ——
+
+    /// 6 列 × `rows` 字，字号 10、列距 12，无版框、无界行、无版心。
+    fn bare_book(rows: u32) -> BookSpec {
+        BookSpec::new(PageSpec::new(6, rows, 10.0).with_column_pitch(12.0))
+            .with_ruling(
+                RulingSpec::wusi(10.0)
+                    .with_kind(RulingKind::None)
+                    .with_frame(FrameStyle::None),
+            )
+            .with_padding(2.0)
+    }
+
+    #[test]
+    fn bare_page_has_no_ruling_and_flows_across_the_whole_width() {
+        let book = bare_book(4);
+        let src = "天地玄黃宇宙洪荒日月盈昃辰宿列張寒來暑往秋收冬藏閏餘成歲";
+        let opts = with_notes(normal());
+        let pages = book.layout_document(&parse(src).unwrap(), &opts);
+        // 一页 6 列 × 4 字 = 24 格，28 字 → 第二页 4 字
+        assert_eq!(pages.len(), 2);
+        assert!(pages.iter().all(|p| p.strokes().count() == 0));
+        assert!(pages.iter().all(|p| p.polygons().count() == 0));
+        assert!(!pages[1].text().contains('二'), "没有版心就没有叶码");
+        assert_eq!(pages[0].size, Some((72.0, 44.0)));
+        // 第 6 列（最左）也排得下：右缘 12×5 + 1
+        let last = pages[0]
+            .glyphs()
+            .map(|g| g.origin.x)
+            .fold(f32::MAX, f32::min);
+        assert!(close(last, 1.0), "{last}");
+    }
+
+    #[test]
+    fn bare_page_footnote_and_head_note_stay_inside_the_page_width() {
+        let book = bare_book(8);
+        let src = "天地玄黃{脚:空相謂諸法皆無自性之相}宇宙洪荒{眉:一二三四五六}日月盈昃{脚:甲乙丙}";
+        let opts = with_notes(normal());
+        let p = &book.layout_document(&parse(src).unwrap(), &opts)[0];
+        let (w, h) = p.size.unwrap();
+        assert!(close(w, 72.0) && close(h, 84.0));
+        let foot: Vec<&Glyph> = p.glyphs().filter(|g| g.origin.y >= h).collect();
+        assert_eq!(foot.len(), 11 + 3);
+        for g in &foot {
+            assert!(g.origin.x >= -1e-3 && g.origin.x + g.size <= w + 1e-3);
+            assert!(g.origin.y >= h && g.origin.y + g.size <= h + 30.0 + 1e-3);
+        }
+        let head: Vec<&Glyph> = p.glyphs().filter(|g| g.origin.y < 0.0).collect();
+        assert_eq!(head.len(), 6);
+        for g in &head {
+            assert!(g.origin.x >= -1e-3 && g.origin.x + g.size <= w + 1e-3);
+            assert!(g.origin.y >= -40.0 && g.origin.y + g.size <= 1e-3);
+        }
+    }
+
+    #[test]
+    fn bare_page_keeps_kinsoku_and_squeeze() {
+        let book = bare_book(4);
+        // 第 4 格是「，」应挤在上一字末，不落列首；列首不出现结标
+        let src = "天地玄，黃宇宙，洪荒日月。盈昃辰宿」";
+        let pages = book.layout_document(&parse(src).unwrap(), &normal());
+        for page in &pages {
+            let mut tops = std::collections::BTreeMap::new();
+            for g in big(page) {
+                let e = tops.entry(g.origin.x.to_bits()).or_insert(g.origin.y);
+                *e = e.min(g.origin.y);
+            }
+            for g in big(page) {
+                if close(g.origin.y, tops[&g.origin.x.to_bits()]) {
+                    assert!(!"，。」".contains(g.ch), "列首出现结标：{}", g.ch);
+                }
+            }
+        }
+    }
+
     // —— 阶段 3：侧批、眉批、脚注 ——
 
     /// 天头 4em、地脚 3em（字号 10：40、30）。
