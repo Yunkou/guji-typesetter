@@ -3,6 +3,7 @@
 ## 架构
 
 - `crates/engine/` 是纯 Rust 排版引擎，**不允许依赖任何 UI 或渲染库**。
+- `crates/svg/`（`guji-svg`）是 SVG 写出器，只依赖 `guji-engine` 的 `DisplayList`；引擎绝不反向依赖它。
 - `app/` 是 NSH 应用，只做两件事：把源文本交给引擎，把 DisplayList 画到 Canvas。
 - 引擎与渲染器的唯一约定是 `DisplayList`。要加视觉效果，先加显示列表的 Item 变体，再在渲染器里实现。
 
@@ -15,11 +16,16 @@
 ## 验证
 
 ```sh
-cargo test -p guji-engine          # 引擎坐标
+cargo test --workspace             # 引擎坐标 + SVG 写出器 + 样例契约
+cargo run -p guji-svg --example xinjing_svg   # 重新生成 samples/preview/*.svg
 nsh test                           # 应用挂载（在 app/ 下）
 ```
 
 改动引擎行为必须带一条能失败的测试。
+
+## 文件契约
+
+源文本语法与侧车 `*.tenglu.json` 见 `docs/format.md`；黄金样例是 `samples/xinjing.*`。改语法先改文档与样例，再改解析器。
 
 ## 日记
 

@@ -1,0 +1,114 @@
+{
+  "tenglu": 1,
+  "source": "xinjing.txt",
+  "meta": {
+    "title": "般若波羅蜜多心經",
+    "edition": "誊录样例（演示）",
+    "language": "lzh-Hant"
+  },
+  "page": {
+    "paper": { "width_mm": 200, "height_mm": 290, "color": "#f3e9d2" },
+    "margins_mm": { "top": 32, "bottom": 24, "left": 14, "right": 14 },
+    "leaf": { "layout": "folded", "side": "right" },
+    "grid": {
+      "columns": 9,
+      "chars_per_column": 18,
+      "font_size_mm": 7.5,
+      "column_pitch_em": 1.35
+    }
+  },
+  "ruling": {
+    "frame": {
+      "style": "double",
+      "outer_width_mm": 0.7,
+      "inner_width_mm": 0.25,
+      "gap_mm": 1.2,
+      "color": "#1b1612"
+    },
+    "column_lines": { "kind": "wusi", "width_mm": 0.2, "color": "#1b1612" }
+  },
+  "banxin": {
+    "enabled": true,
+    "width_em": 1.6,
+    "elements": [
+      { "type": "fishtail", "position": "upper", "style": "black", "direction": "down" },
+      { "type": "book_title", "text": "心經", "direction": "vertical" },
+      { "type": "fishtail", "position": "lower", "style": "black", "direction": "up" },
+      { "type": "leaf_number", "numerals": "hanzi" }
+    ]
+  },
+  "annotations": {
+    "jiazhu": { "size_ratio": 0.5, "rows": 2 },
+    "side": { "size_ratio": 0.5, "color": "#b3261e", "gutter": "column_line" },
+    "head": { "size_ratio": 0.5, "color": "#b3261e", "area": "top_margin" },
+    "foot": { "size_ratio": 0.6, "color": "#1b1612", "area": "bottom_margin" },
+    "revision": { "marked": { "original_mark": "dot", "revised_placement": "side", "color": "#b3261e" } }
+  },
+  "presets": {
+    "modern": {
+      "label": "现代整理本",
+      "punct": "normal",
+      "revision": "revised",
+      "show": { "ruling": false, "banxin": false, "jiazhu": true, "side": false, "head": false, "foot": true, "overlays": false }
+    },
+    "annotated": {
+      "label": "古籍批校本",
+      "punct": "judou",
+      "revision": "marked",
+      "show": { "ruling": true, "banxin": true, "jiazhu": true, "side": true, "head": true, "foot": true, "overlays": true }
+    },
+    "baiwen": {
+      "label": "影刻白文本",
+      "punct": "none",
+      "revision": "revised",
+      "show": { "ruling": true, "banxin": true, "jiazhu": true, "side": false, "head": false, "foot": false, "overlays": true }
+    }
+  },
+  "overlays": [
+    {
+      "id": "yinshou",
+      "kind": "stamp",
+      "label": "引首章",
+      "asset": "stamps/yinshou.svg",
+      "style": "zhuwen",
+      "color": "#c0392b",
+      "size_em": { "width": 2.2, "height": 2.2 },
+      "anchor": { "type": "page", "page": 1, "origin": "frame", "x": 0.06, "y": 0.04 },
+      "rotation_deg": -2.0,
+      "opacity": 0.9,
+      "blend": "multiply",
+      "z": 10,
+      "visible_in": ["annotated"]
+    },
+    {
+      "id": "yajiao",
+      "kind": "stamp",
+      "label": "压角章",
+      "asset": "stamps/yajiao.svg",
+      "style": "zhuwen",
+      "color": "#c0392b",
+      "size_em": { "width": 1.8, "height": 1.8 },
+      "anchor": { "type": "page", "page": 1, "origin": "frame", "x": 0.94, "y": 0.96 },
+      "rotation_deg": 3.0,
+      "opacity": 0.85,
+      "blend": "multiply",
+      "z": 10,
+      "visible_in": ["annotated", "baiwen"]
+    },
+    {
+      "id": "luokuan",
+      "kind": "stamp",
+      "label": "落款章",
+      "asset": "stamps/luokuan.svg",
+      "style": "baiwen",
+      "color": "#c0392b",
+      "size_em": { "width": 1.6, "height": 1.6 },
+      "anchor": { "type": "semantic", "anchor": "落款", "dx_em": -1.0, "dy_em": 1.5 },
+      "rotation_deg": -1.5,
+      "opacity": 0.9,
+      "blend": "multiply",
+      "z": 11,
+      "visible_in": ["annotated"]
+    }
+  ]
+}

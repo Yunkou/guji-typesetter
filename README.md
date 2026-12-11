@@ -11,9 +11,12 @@
 ## 目录
 
 ```
-app/        NSH (Rust) 桌面应用：窗口、工具栏、预览
-crates/     排版引擎：纯 Rust，无 UI 依赖
-wiki/       开发者日记的源文件（同步到 GitHub Wiki）
+app/            NSH (Rust) 桌面应用：窗口、工具栏、预览
+crates/engine/  排版引擎 guji-engine：纯 Rust，零依赖，只产出 DisplayList
+crates/svg/     SVG 写出器 guji-svg：消费 DisplayList，只依赖引擎
+docs/format.md  文件契约：源文本语法 + 侧车 *.tenglu.json
+samples/        《心经》黄金样例（源文本、侧车、印章素材、预览 SVG）
+wiki/           开发者日记的源文件（同步到 GitHub Wiki）
 ```
 
 ## 关键约束：引擎不依赖渲染器
@@ -22,20 +25,23 @@ NSH 提供屏幕绘制，**没有 PDF/SVG 导出**。所以引擎只产出「已
 
 ```
 源文本 ─→ 引擎 ─→ DisplayList ─┬─→ NSH Canvas        屏幕预览
-                              └─→ SVG / PDF 写出器    出版输出
+                              └─→ SVG / PDF 写出器    出版输出（crates/svg 已落地 SVG）
 ```
 
 这条约束同时让引擎可以在 `cargo test` 里做坐标级黄金比对，对齐 [luatex-cn](https://github.com/open-guji/luatex-cn) 那 119 条 PDF 度量断言。
 
 ## 开发
 
-需要 [NSH](https://nsh.dev/docs/rust) 0.8.x 与 Rust 1.99+。
+需要 [NSH](https://nsh.dev/docs/rust) 0.5.x（以 `app/Cargo.toml` 为准，当前 0.5.1）与 Rust 1.99+。
 
 ```sh
 cargo run --manifest-path app/Cargo.toml   # 桌面窗口
-nsh test                                   # 无头 UI 测试
-cargo test                                 # 引擎单元测试
+(cd app && nsh test)                       # 无头 UI 测试（只验证挂载）
+cargo test --workspace                     # 引擎 + SVG 写出器的单元/集成测试
+cargo run -p guji-svg --example xinjing_svg   # 把《心经》排成 SVG，输出到 samples/preview/
 ```
+
+三个预览文件：`xinjing-normal.svg`（现代标点）、`xinjing-judou.svg`（句读圈点）、`xinjing-baiwen.svg`（白文），用浏览器直接打开。
 
 ## 参考
 

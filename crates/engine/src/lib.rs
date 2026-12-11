@@ -5,7 +5,9 @@
 pub mod display_list;
 pub mod grid;
 pub mod punct;
+pub mod source;
 
 pub use display_list::{DisplayList, Glyph, Item, Mark, Point, Rect, Stroke};
 pub use grid::{PageSpec, VerticalGrid};
 pub use punct::{Class, PunctMode};
+pub use source::{Block, Document, Inline, NoteKind, ParseError, RevisionView, parse};

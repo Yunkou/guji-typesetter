@@ -8,5 +8,5 @@ import { expect, open, test } from "nsh/test";
 
 test("mounts the page", async () => {
   const app = await open(".");
-  expect(app.texts()).toContain("古籍排版");
+  expect(app.texts()).toContain("誊录 · Tenglu");
 });

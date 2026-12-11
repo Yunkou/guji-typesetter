@@ -1,0 +1,9 @@
+[package]
+name = "guji-svg"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "DisplayList → SVG 写出器：出版输出的第一步，也用于浏览器预览与视觉回归"
+
+[dependencies]
+guji-engine = { path = "../engine" }
