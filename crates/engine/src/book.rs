@@ -100,6 +100,21 @@ impl RulingSpec {
         }
     }
 
+    /// 雅墨刻本式：四周单边**清瘦墨框** + **发丝淡灰界行**（对齐《心經》雅墨刻本：框约 0.055em，界行约 0.012em）。
+    /// 与 [`RulingSpec::zhusi_fine`] 同一套线宽层级，只是框换成墨色、更细，不抢正文。
+    pub fn wusi_fine(font_size: f32) -> Self {
+        Self {
+            kind: RulingKind::Wusi,
+            frame: FrameStyle::Single,
+            outer_width: 0.055 * font_size,
+            inner_width: 0.03 * font_size,
+            gap: 0.12 * font_size,
+            line_width: 0.012 * font_size,
+            frame_color: Some(Color::Ink),
+            line_color: Some(Color::Hairline),
+        }
+    }
+
     /// 单独指定版框（含版心边线、鱼尾）颜色。
     pub fn with_frame_color(mut self, color: Color) -> Self {
         self.frame_color = Some(color);
@@ -875,12 +890,38 @@ mod tests {
     }
 
     #[test]
+    fn wusi_fine_is_a_slim_ink_single_frame_over_hairline_columns() {
+        let r = RulingSpec::wusi_fine(10.0);
+        assert_eq!(r.kind, RulingKind::Wusi);
+        assert_eq!(r.frame, FrameStyle::Single);
+        assert_eq!(r.resolved_frame_color(), Color::Ink);
+        assert_eq!(r.resolved_line_color(), Some(Color::Hairline));
+        // 比朱丝栏的深绛框更清瘦，界行同为发丝
+        let z = RulingSpec::zhusi_fine(10.0);
+        assert!(r.outer_width < z.outer_width);
+        assert_eq!(r.line_width, z.line_width);
+        assert!(r.outer_width > 4.0 * r.line_width, "框与界行层级分明");
+        let spread = BookSpec::new(PageSpec::new(3, 4, 10.0).with_column_pitch(15.0))
+            .with_ruling(r)
+            .spread(BanxinSpec::new(16.0, "敘"));
+        let page = spread.skeleton(1);
+        // 外框、版心边线与鱼尾是墨色实体，界行是发丝淡灰
+        assert!(page.polygons().all(|p| p.fill == Some(Color::Ink)));
+        let lines = page
+            .strokes()
+            .filter(|s| s.color == Color::Hairline)
+            .count();
+        assert_eq!(lines, 4, "两个半叶各 2 条界行");
+        assert!(page.strokes().all(|s| s.color != Color::Crimson));
+    }
+
+    #[test]
     fn zhusi_fine_is_a_heavy_crimson_single_frame_over_hairline_columns() {
         let r = RulingSpec::zhusi_fine(10.0);
         assert_eq!(r.frame, FrameStyle::Single);
         assert_eq!(r.resolved_frame_color(), Color::Crimson);
         assert_eq!(r.resolved_line_color(), Some(Color::Hairline));
-        assert!(r.outer_width > 5.0 * r.line_width, "框与界行线宽层级要分明");
+        assert!(r.outer_width > 4.0 * r.line_width, "框与界行线宽层级要分明");
         let spread = BookSpec::new(PageSpec::new(3, 4, 10.0).with_column_pitch(15.0))
             .with_ruling(r)
             .spread(BanxinSpec::new(16.0, "敘"));

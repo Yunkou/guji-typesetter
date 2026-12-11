@@ -30,6 +30,9 @@ const HOLLOW_STROKE_RATIO: f32 = 0.35;
 /// 其次方正与开源楷体（Linux 上的 `LXGW WenKai TC`、`AR PL UKai`），最后回退到宋体 / 思源宋体。
 pub const KAISHU_FONTS: &str = "Kaiti TC, STKaiti, BiauKai, Kaiti SC, FZKai-Z03, LXGW WenKai TC, LXGW WenKai, AR PL UKai TW, AR PL UKai CN, Songti TC, Noto Serif CJK TC, Source Han Serif TC, Source Han Serif SC, serif";
 
+/// 极浅米宣纸底色（《心經》雅墨刻本）。
+pub const XUAN_PAPER: &str = "#faf6ee";
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Margins {
     pub top: f32,
@@ -102,6 +105,15 @@ impl SvgOptions {
             vermilion: "#b3261e".to_owned(),
             font_family: KAISHU_FONTS.to_owned(),
             ..Self::new(block_width, block_height)
+        }
+    }
+
+    /// 雅墨刻本楷体宣纸预设（《心經》雅墨刻本）：[`XUAN_PAPER`] 极浅米宣纸底、[`KAISHU_FONTS`] 楷体链、
+    /// 朱砂 `#b3261e` 细圈，其余同 [`SvgOptions::new`]。
+    pub fn kaishu_xuan(block_width: f32, block_height: f32) -> Self {
+        Self {
+            paper: Some(XUAN_PAPER.to_owned()),
+            ..Self::kaishu_white(block_width, block_height)
         }
     }
 
@@ -808,6 +820,19 @@ mod tests {
             svg.contains(r##"stroke="#cdc6bc" stroke-width="0.36""##),
             "{svg}"
         );
+    }
+
+    #[test]
+    fn kaishu_xuan_preset_is_pale_xuan_paper_with_the_same_kai_font_chain() {
+        let o = SvgOptions::kaishu_xuan(10.0, 10.0);
+        assert_eq!(o.paper.as_deref(), Some("#faf6ee"));
+        assert_eq!(
+            o.font_family,
+            SvgOptions::kaishu_white(10.0, 10.0).font_family
+        );
+        assert_eq!(o.vermilion, "#b3261e");
+        let svg = render(&list(vec![]), &o);
+        assert!(svg.contains(r##"fill="#faf6ee""##));
     }
 
     #[test]

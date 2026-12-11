@@ -45,9 +45,7 @@ const MUTED: u32 = 0x8a8178;
 const CRIMSON: u32 = 0x8f252c;
 const HAIRLINE: u32 = 0xcdc6bc;
 const INK: u32 = 0x1b1612;
-const PAPER: u32 = 0xf3e9d2;
-/// 刻本：白纸、系统楷体（macOS 自带「楷體-繁」）。
-const WHITE: u32 = 0xffffff;
+/// 刻本与《心經》各预设：系统楷体（macOS 自带「楷體-繁」）；纸色由 `Workspace::paper()` 定。
 const KAISHU: &str = "Kaiti TC";
 /// 双向定位的高亮底框：淡琥珀，半透明，压在字下面。
 const AMBER: u32 = 0xf0b429;
@@ -377,7 +375,7 @@ fn paint(w: &Workspace, uris: &BTreeMap<String, String>, scale: f32) -> Painter 
     let (paper_w, paper_h) = w.paper_size();
     let mut painter = Painter::new()
         .scale(scale, scale)
-        .fill_color(rgb(if w.is_keben() { WHITE } else { PAPER }))
+        .fill_color(rgb(w.paper().rgb()))
         .fill_rect(0.0, 0.0, paper_w, paper_h)
         .text_baseline(CanvasTextBaseline::Middle);
     let Some(page) = w.layout().pages.get(w.leaf()) else {
@@ -430,7 +428,11 @@ fn paint_page(
     uris: &BTreeMap<String, String>,
 ) -> Painter {
     let at = |p: guji_engine::Point| w.to_paper(p);
-    let family = if w.is_keben() { KAISHU } else { SERIF.family };
+    let family = if w.uses_kaishu() {
+        KAISHU
+    } else {
+        SERIF.family
+    };
     let mut current = 0.0;
     for item in &page.items {
         painter = match item {
@@ -528,7 +530,7 @@ mod tests {
     #[test]
     fn status_line_reports_errors_selection_and_stamp_box() {
         let mut w = Workspace::sample();
-        assert_eq!(status_line(&w), "古籍批校本 · 共 2 叶 · 印 3 方");
+        assert_eq!(status_line(&w), "刻本 · 共 1 叶 · 印 3 方");
         w.arm(0);
         assert!(status_line(&w).ends_with("点纸面盖「引首章」"));
         w.set_source("{{");
@@ -558,7 +560,7 @@ mod tests {
             locate_line(&w)
         );
         w.open_sample(Sample::Xinjing);
-        assert_eq!(status_line(&w), "古籍批校本 · 共 2 叶 · 印 3 方");
+        assert_eq!(status_line(&w), "刻本 · 共 1 叶 · 印 3 方");
         assert_eq!(locate_line(&w), "定位：点纸面上的字，或在左侧移动光标");
     }
 

@@ -436,24 +436,33 @@ mod tests {
         let json = include_str!("../../../samples/xinjing.tenglu.json");
         let stamps = parse_overlays(json).unwrap();
         assert_eq!(stamps.len(), 3);
+        // C1：三方章都是列宽内的列格对齐小印
+        let cell = |s: &guji_engine::StampSpec| match s.anchor {
+            StampAnchor::Cell {
+                page,
+                col,
+                row,
+                dx_em,
+                dy_em,
+            } => (page, col, row, dx_em, dy_em),
+            ref other => panic!("{} 应是列格锚点：{other:?}", s.id),
+        };
         assert_eq!(stamps[0].id, "yinshou");
-        assert!(matches!(
-            stamps[0].anchor,
-            StampAnchor::Page {
-                page: 1,
-                x,
-                y
-            } if (x - 0.06).abs() < 1e-6 && (y - 0.04).abs() < 1e-6
-        ));
+        assert_eq!(cell(&stamps[0]), (1, 1, 14, 0.0, 0.0));
         assert_eq!(stamps[1].id, "yajiao");
+        assert_eq!(cell(&stamps[1]), (1, 1, 12, 0.0, 0.0));
         assert!(stamps[1].visible_in.contains(&"baiwen".to_owned()));
         assert_eq!(stamps[2].id, "luokuan");
-        assert!(matches!(
-            stamps[2].anchor,
-            StampAnchor::Semantic { ref name, dx_em, dy_em }
-                if name == "落款" && (dx_em + 1.0).abs() < 1e-6 && (dy_em - 1.5).abs() < 1e-6
-        ));
-        assert!((stamps[2].width_em - 1.6).abs() < 1e-6);
+        assert_eq!(cell(&stamps[2]), (1, 18, 19, 0.0, 0.0));
+        for s in &stamps {
+            assert!(
+                s.width_em <= 1.0 && s.height_em <= 1.0,
+                "{} 不超一个字宽",
+                s.id
+            );
+            assert!(s.visible_in.contains(&"keben".to_owned()), "{}", s.id);
+        }
+        assert!((stamps[2].width_em - 0.88).abs() < 1e-6);
     }
 
     #[test]

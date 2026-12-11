@@ -1,29 +1,31 @@
 //! 把 `samples/xinjing.txt` 排成 SVG 预览，输出到 `samples/preview/`：
 //!
 //! - `xinjing-{normal,judou,baiwen}.svg`：单网格三态对比（阶段 0，无版框）
-//! - `xinjing-leaf-{1,2,…}.svg`：古籍批校本的整叶（阶段 2–4）——直接排 `Document`：
-//!   卷首题 + 署名夹注、句读、双行夹注、校改显痕、朱色侧批与眉批、地脚墨色脚注、
-//!   四周双边乌丝栏、双黑鱼尾版心，并按侧车落下引首 / 压角 / 落款章
+//! - `xinjing-keben-leaf-{1,…}.svg`：阶段 C1 **雅墨刻本**——极浅米宣纸、楷体、清瘦墨框 + 发丝界行、
+//!   三段式版心 + 扁平黑鱼尾、空心细朱圈，一叶收全经，按侧车落列格对齐小印
+//! - `xinjing-leaf-{1,2,…}.svg`：古籍批校本的整叶（阶段 2–4，C1 精修）——同一版式上再排
+//!   校改显痕、朱色侧批与眉批、地脚墨色脚注、双行夹注，并按侧车落下小印
 //! - `xinjing-modern-leaf-{1,2,…}.svg`：现代标点（避头尾 + 挤压）+ 净本，无版框、无界行、无版心
 //!   （`presets.modern.show.ruling / banxin = false`，单页连续 16 列）；只留夹注与脚注、不盖印章
 //! - `xinjing-baiwen-leaf-{1,2,…}.svg`：影刻白文本——无标点、净本、不画批注，只盖压角章
+//!
+//! 刻本 / 批校本 / 白文本三份共用 `support/xinjing_c1.rs` 的行款与版式（测试 `tests/xinjing_c1.rs` 同源）。
 //!
 //! ```sh
 //! cargo run -p guji-svg --example xinjing_svg            # 输出到 samples/preview/
 //! cargo run -p guji-svg --example xinjing_svg -- /tmp    # 或指定目录
 //! ```
 
-use guji_engine::{
-    BanxinSpec, BookSpec, DisplayList, FrameStyle, LayoutOptions, NoteOptions, PageSpec, PunctMode,
-    RevisionMode, RevisionView, RulingKind, RulingSpec, VerticalGrid, parse,
-};
-use guji_svg::{Margins, SvgOptions, parse_overlays, render, render_pages};
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+#[path = "support/xinjing_c1.rs"]
+mod c1;
 
-/// 字号（引擎单位）。侧车里字号 7.5mm，所以 1mm = 4 单位。
-const FONT: f32 = 30.0;
-const MM: f32 = FONT / 7.5;
+use c1::{FONT, MM, Preset};
+use guji_engine::{
+    BookSpec, DisplayList, FrameStyle, LayoutOptions, NoteOptions, PageSpec, PunctMode,
+    RevisionView, RulingKind, RulingSpec, VerticalGrid, parse,
+};
+use guji_svg::{Margins, SvgOptions, XUAN_PAPER, render, render_pages};
+use std::path::{Path, PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -37,10 +39,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let doc = parse(&std::fs::read_to_string(samples.join("xinjing.txt"))?)?;
     let body = doc.body_text(RevisionView::Revised);
 
-    // —— 阶段 0：单网格三态对比 ——
+    // —— 阶段 0：单网格三态对比（C1 起同样是浅宣纸楷体） ——
     let grid = VerticalGrid::new(PageSpec::new(18, 20, FONT));
     let (width, height) = grid.spec().block_size();
-    let options = SvgOptions::new(width, height).with_margins(Margins::uniform(30.0));
+    let options = SvgOptions::kaishu_xuan(width, height).with_margins(Margins::uniform(30.0));
     for (mode, name) in [
         (PunctMode::Normal, "normal"),
         (PunctMode::Judou, "judou"),
@@ -58,68 +60,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // —— 阶段 2–4：整叶 + 批注 + 侧车印章 ——
-    let sidecar = std::fs::read_to_string(samples.join("xinjing.tenglu.json"))?;
-    let stamps = parse_overlays(&sidecar)?;
-    let assets = load_stamp_assets(&samples, &stamps)?;
+    // —— 阶段 C1：雅墨刻本、古籍批校本、影刻白文本（共用 support/xinjing_c1.rs） ——
+    for preset in Preset::ALL {
+        let layout = c1::layout(preset);
+        write_leaves(
+            &layout.pages,
+            &c1::paper(preset),
+            &out_dir,
+            preset.file_prefix(),
+        )?;
+    }
 
-    let (top_mm, bottom_mm) = (32.0, 24.0);
-    let paper = SvgOptions::new(0.0, 0.0)
+    // —— 现代本：presets.modern.show.overlays = false → 不盖章；无框无界行无版心 ——
+    let modern_paper = SvgOptions::new(0.0, 0.0)
+        .with_paper(Some(XUAN_PAPER))
         .with_margins(Margins {
-            top: top_mm * MM,
-            bottom: bottom_mm * MM,
+            top: 32.0 * MM,
+            bottom: 24.0 * MM,
             left: 14.0 * MM,
             right: 14.0 * MM,
-        })
-        .with_stamp_assets(assets);
-    let notes = NoteOptions::all().with_rooms(top_mm / 7.5, bottom_mm / 7.5);
-    let annotated = LayoutOptions::new(PunctMode::Judou)
-        .with_revision(RevisionMode::Annotated)
-        .with_notes(notes)
-        .run_on();
+        });
+    let notes = NoteOptions::all().with_rooms(32.0 / 7.5, 24.0 / 7.5);
     let modern = LayoutOptions::new(PunctMode::Normal)
-        .with_revision(RevisionMode::Clean)
+        .with_revision(guji_engine::RevisionMode::Clean)
         .with_notes(notes.show(false, false, true))
         .run_on();
-
-    // 批校本：presets.annotated.show.overlays = true
-    let mut annotated_layout = book().place_document(&doc, &annotated);
-    book().place_overlays(&mut annotated_layout, &stamps, Some("annotated"))?;
-    write_leaves(&annotated_layout.pages, &paper, &out_dir, "xinjing-leaf")?;
-
-    // 现代本：presets.modern.show.overlays = false → 不盖章
     let modern_pages = modern_book().layout_document(&doc, &modern);
-    write_leaves(&modern_pages, &paper, &out_dir, "xinjing-modern-leaf")?;
-
-    // 影刻白文本：presets.baiwen —— 无标点、净本、不画批注，只盖 visible_in 含 baiwen 的章
-    let baiwen = LayoutOptions::new(PunctMode::None)
-        .with_revision(RevisionMode::Clean)
-        .with_notes(notes.show(false, false, false))
-        .run_on();
-    let mut baiwen_layout = book().place_document(&doc, &baiwen);
-    book().place_overlays(&mut baiwen_layout, &stamps, Some("baiwen"))?;
     write_leaves(
-        &baiwen_layout.pages,
-        &paper,
+        &modern_pages,
+        &modern_paper,
         &out_dir,
-        "xinjing-baiwen-leaf",
+        "xinjing-modern-leaf",
     )?;
     Ok(())
-}
-
-fn load_stamp_assets(
-    samples: &Path,
-    stamps: &[guji_engine::StampSpec],
-) -> Result<BTreeMap<String, String>, Box<dyn std::error::Error>> {
-    let mut assets = BTreeMap::new();
-    for stamp in stamps {
-        if assets.contains_key(&stamp.asset) {
-            continue;
-        }
-        let path = samples.join(&stamp.asset);
-        assets.insert(stamp.asset.clone(), std::fs::read_to_string(path)?);
-    }
-    Ok(assets)
 }
 
 /// 每叶写一份 SVG，并删掉上次多出来的旧叶。
@@ -156,18 +129,6 @@ fn write_leaves(
         }
     }
     Ok(())
-}
-
-fn book() -> BookSpec {
-    let grid = PageSpec::new(8, 16, FONT).with_column_pitch_em(1.35);
-    let mut ruling = RulingSpec::wusi(FONT);
-    ruling.outer_width = 0.7 * MM;
-    ruling.inner_width = 0.25 * MM;
-    ruling.gap = 1.2 * MM;
-    ruling.line_width = 0.2 * MM;
-    BookSpec::new(grid)
-        .with_ruling(ruling)
-        .spread(BanxinSpec::new(1.6 * FONT, "心經"))
 }
 
 /// 现代整理本：无版框、无界行、无版心，单页连续 16 列 × 16 字（与筒子页 8 + 8 列同容量）。

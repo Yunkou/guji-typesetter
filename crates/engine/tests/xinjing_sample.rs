@@ -88,7 +88,13 @@ fn every_marker_kind_is_demonstrated() {
 fn sidecar_references_the_anchor_the_source_defines() {
     let sidecar =
         std::fs::read_to_string(SAMPLE.replace("xinjing.txt", "xinjing.tenglu.json")).unwrap();
-    assert!(sidecar.contains(r#""anchor": "落款""#));
+    // C1 起样例章都是列格对齐小印；落款锚点留给语义锚点章与批注定位，源文本仍要定义它
+    assert!(
+        std::fs::read_to_string(SAMPLE)
+            .unwrap()
+            .contains("{锚:落款}")
+    );
+    assert_eq!(sidecar.matches(r#""type": "cell""#).count(), 3);
     assert!(sidecar.contains(r#""source": "xinjing.txt""#));
 }
 

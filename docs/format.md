@@ -108,7 +108,7 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 "grid":    { "columns": 8, "chars_per_column": 16, "font_size_mm": 7.5, "column_pitch_em": 1.35 }
 ```
 
-`columns` 是**每半叶**的列数（样例取「八行十六字」，《心经》260 字正好排满一叶、溢出到第二叶，用来演示分页）。
+`columns` 是**每半叶**的列数（样例取 9 列 × 20 字，《心經》C1 刻本一叶收全经；早期 8 行 16 字版会溢出到第二叶，现代整理本的 16 × 16 仍用来演示分页）。
 `column_pitch_em` 是列距（相邻两列中线距离，含界行与留白）占字号的倍数，对应引擎 `PageSpec::with_column_pitch_em`；字在列内居中。
 `leaf.layout`：`folded`（筒子页，引擎 `LeafLayout::Spread`：右半叶 → 版心 → 左半叶）/ `single`（单半叶，`LeafLayout::HalfLeaf`，不画版心）。
 
@@ -133,6 +133,7 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 - **框与界行解耦**（阶段 B1）：`RulingSpec::frame_color` / `line_color`（`Option<Color>`，`None` 跟 `kind` 走）
   可分别指定颜色，`with_frame_color` / `with_line_color` / `with_line_width` 是对应 builder；`kind: none` 时始终不画界行。
   预设 `RulingSpec::zhusi_fine(font)`：四周单边**深绛粗框**（`Color::Crimson`，0.08em）+ **发丝淡灰界行**（`Color::Hairline`，0.012em），
+  预设 `RulingSpec::wusi_fine(font)`（阶段 C1）：四周单边**清瘦墨框**（`Color::Ink`，0.055em）+ 同一条发丝淡灰界行（0.012em），《心經》雅墨刻本用。
   版心边线与鱼尾随框色。`guji-svg` / 桌面端色值：`Crimson #8f252c`（比朱批 `Vermilion` 沉）、`Hairline #cdc6bc`。
 
 ### `banxin`（版心）
@@ -340,4 +341,22 @@ Canvas 上的印章素材以 `data:image/svg+xml` URI 交给 `Painter::draw_imag
 切到《通鑑》自动进「刻本」（白纸、系统楷体、朱丝栏、三段式版心、扁平黑鱼尾、空心朱圈、书名 / 专名线），
 仍可切到古籍批校本（同 9 列 × 21 字行款，双边乌丝栏 + 双黑鱼尾）、现代整理本（18 列 × 21 字无框）、影刻白文本对照。
 桌面端刻本渲染与 B4 预览逐字节一致（`app/src/model.rs` 单元测试）。导出文件名为 `<样例>-<预设>-leaf-<n>.svg`，
-《心经》仍只导出原有三种预设、文件名不变。
+导出每份样例都排全部四个预设（《心經》自阶段 C1 起也多一份 `xinjing-keben-leaf-1.svg`）。
+
+**阶段 C1：《心經》雅墨刻本**（用户反馈旧版粗黑双框、密排不好看，解除「旧预览逐字节不变」的限制）。
+同一套刻本美学换一副笔墨，与《通鑑》的深绛朱丝栏各具风骨：
+
+| | 《通鑑》刻本（B4） | 《心經》雅墨刻本（C1） |
+| --- | --- | --- |
+| 纸 | 纯白 `#ffffff` | 极浅米宣纸 `#faf6ee`（`SvgOptions::kaishu_xuan`） |
+| 版框 / 界行 | 深绛单框 + 发丝淡灰界行（`RulingSpec::zhusi_fine`） | **清瘦墨框（0.055em）+ 发丝淡灰界行**（`RulingSpec::wusi_fine`） |
+| 行款 | 9 列 × 21 字，列距 1.55em，行距 1.10em | 9 列 × 20 字，列距 1.55em，行距 1.10em，**一叶收全经**（280 字，无孤字） |
+| 版心 | 三段式 + 扁平墨黑鱼尾 | 同（中段「心經」、下段小号叶码「一」） |
+| 句读 / 字体 | 空心细朱圈 / 楷体链 | 同 |
+| 印章 | 列格锚点小印 | 三方章都是列格锚点：`yajiao`（朱文圆「謄錄」，第 1 列第 12 格）、`yinshou`（朱文方「般若心要」，第 1 列第 14 格）、`luokuan`（白文方「心經」，第 18 列落款下第 19 格） |
+
+刻本、古籍批校本、影刻白文本共用这一版式（`app/src/model.rs` 的 `xinjing_book()` / `xinjing_options()`，
+与 `crates/svg/examples/support/xinjing_c1.rs` 同参数）；批校本在同一版式上保留校改显痕、朱色侧批 / 眉批、墨色脚注与双行夹注
+（留白天头 32mm、地脚 24mm），白文本去掉句读。桌面端《心經》打开即是刻本，四个预设都是宣纸楷体（现代整理本仍用宋体）。
+预览 `samples/preview/xinjing-{keben,,baiwen}-leaf-1.svg` 由 `cargo run -p guji-svg --example xinjing_svg` 生成，
+`crates/svg/tests/xinjing_c1.rs` 钉住版面体例，桌面端渲染与预览逐字节一致。

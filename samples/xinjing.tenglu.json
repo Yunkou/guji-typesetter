@@ -7,34 +7,29 @@
     "language": "lzh-Hant"
   },
   "page": {
-    "paper": { "width_mm": 200, "height_mm": 290, "color": "#f3e9d2" },
+    "paper": { "width_mm": 245, "height_mm": 210, "color": "#faf6ee" },
     "margins_mm": { "top": 32, "bottom": 24, "left": 14, "right": 14 },
     "leaf": { "layout": "folded", "side": "right" },
     "grid": {
-      "columns": 8,
-      "chars_per_column": 16,
+      "columns": 9,
+      "chars_per_column": 20,
       "font_size_mm": 7.5,
-      "column_pitch_em": 1.35
+      "column_pitch_em": 1.55,
+      "row_pitch_em": 1.10
     }
   },
   "ruling": {
-    "frame": {
-      "style": "double",
-      "outer_width_mm": 0.7,
-      "inner_width_mm": 0.25,
-      "gap_mm": 1.2,
-      "color": "#1b1612"
-    },
-    "column_lines": { "kind": "wusi", "width_mm": 0.2, "color": "#1b1612" }
+    "frame": { "style": "single", "outer_width_mm": 0.41, "color": "#1b1612" },
+    "column_lines": { "kind": "wusi", "width_mm": 0.09, "color": "#cdc6bc" }
   },
   "banxin": {
     "enabled": true,
-    "width_em": 1.6,
+    "width_em": 1.4,
     "elements": [
-      { "type": "fishtail", "position": "upper", "style": "black", "direction": "down" },
+      { "type": "fishtail", "position": "upper", "style": "flat", "direction": "down" },
       { "type": "book_title", "text": "心經", "direction": "vertical" },
-      { "type": "fishtail", "position": "lower", "style": "black", "direction": "up" },
-      { "type": "leaf_number", "numerals": "hanzi" }
+      { "type": "fishtail", "position": "lower", "style": "flat", "direction": "up" },
+      { "type": "leaf_number", "numerals": "hanzi", "size_ratio": 0.5 }
     ]
   },
   "annotations": {
@@ -45,6 +40,13 @@
     "revision": { "marked": { "original_mark": "dot", "revised_placement": "side", "color": "#b3261e" } }
   },
   "presets": {
+    "keben": {
+      "label": "雅墨刻本",
+      "punct": "judou",
+      "judou": "hollow_ring",
+      "revision": "revised",
+      "show": { "ruling": true, "banxin": true, "jiazhu": true, "side": false, "head": false, "foot": false, "overlays": true }
+    },
     "modern": {
       "label": "现代整理本",
       "punct": "normal",
@@ -68,47 +70,47 @@
     {
       "id": "yinshou",
       "kind": "stamp",
-      "label": "引首章",
+      "label": "引首章（列格对齐小印）",
       "asset": "stamps/yinshou.svg",
       "style": "zhuwen",
-      "color": "#c0392b",
-      "size_em": { "width": 2.2, "height": 2.2 },
-      "anchor": { "type": "page", "page": 1, "origin": "frame", "x": 0.06, "y": 0.04 },
-      "rotation_deg": -2.0,
-      "opacity": 0.9,
+      "color": "#b8302a",
+      "size_em": { "width": 0.9, "height": 0.9 },
+      "anchor": { "type": "cell", "page": 1, "col": 1, "row": 14 },
+      "rotation_deg": 0,
+      "opacity": 0.92,
       "blend": "multiply",
       "z": 10,
-      "visible_in": ["annotated"]
+      "visible_in": ["keben", "annotated"]
     },
     {
       "id": "yajiao",
       "kind": "stamp",
-      "label": "压角章",
+      "label": "压角章（列格对齐小印）",
       "asset": "stamps/yajiao.svg",
       "style": "zhuwen",
-      "color": "#c0392b",
-      "size_em": { "width": 1.8, "height": 1.8 },
-      "anchor": { "type": "page", "page": 1, "origin": "frame", "x": 0.94, "y": 0.96 },
-      "rotation_deg": 3.0,
-      "opacity": 0.85,
+      "color": "#b8302a",
+      "size_em": { "width": 0.9, "height": 0.9 },
+      "anchor": { "type": "cell", "page": 1, "col": 1, "row": 12 },
+      "rotation_deg": 0,
+      "opacity": 0.9,
       "blend": "multiply",
       "z": 10,
-      "visible_in": ["annotated", "baiwen"]
+      "visible_in": ["keben", "annotated", "baiwen"]
     },
     {
       "id": "luokuan",
       "kind": "stamp",
-      "label": "落款章",
+      "label": "落款章（列格对齐小印，落在落款列末字之下）",
       "asset": "stamps/luokuan.svg",
       "style": "baiwen",
-      "color": "#c0392b",
-      "size_em": { "width": 1.6, "height": 1.6 },
-      "anchor": { "type": "semantic", "anchor": "落款", "dx_em": -1.0, "dy_em": 1.5 },
-      "rotation_deg": -1.5,
+      "color": "#b8302a",
+      "size_em": { "width": 0.88, "height": 0.88 },
+      "anchor": { "type": "cell", "page": 1, "col": 18, "row": 19 },
+      "rotation_deg": 0,
       "opacity": 0.9,
       "blend": "multiply",
       "z": 11,
-      "visible_in": ["annotated"]
+      "visible_in": ["keben", "annotated"]
     }
   ]
 }

@@ -8,11 +8,11 @@
 // （`app.press` 只能按在控件中心，纸面中心正好是版心 / 列缝，不压字）。
 import { expect, open, test } from "nsh/test";
 
-test("mounts the sample as the annotated edition", async () => {
+test("mounts the sample as the ink keben edition on one leaf", async () => {
   const app = await open(".");
   expect(app.texts()).toContain("誊录 · Tenglu");
-  await app.waitFor("古籍批校本 · 共 2 叶 · 印 3 方");
-  expect(app.texts()).toContain("第 1 / 2 叶");
+  await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
+  expect(app.texts()).toContain("第 1 / 1 叶");
 });
 
 test("switches presets with one press", async () => {
@@ -20,13 +20,20 @@ test("switches presets with one press", async () => {
   await app.press("现代整理本");
   await app.waitFor("现代整理本 · 共 2 叶 · 印 0 方");
   await app.press("影刻白文本");
-  await app.waitFor("影刻白文本 · 共 2 叶 · 印 1 方");
+  await app.waitFor("影刻白文本 · 共 1 叶 · 印 1 方");
   await app.press("古籍批校本");
-  await app.waitFor("古籍批校本 · 共 2 叶 · 印 3 方");
+  await app.waitFor("古籍批校本 · 共 1 叶 · 印 3 方");
+  await app.press("刻本");
+  await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
 });
 
 test("turns leaves within the book", async () => {
   const app = await open(".");
+  // 《心經》刻本只有一叶；现代整理本是两叶
+  await app.press("下一叶");
+  expect(app.texts()).toContain("第 1 / 1 叶");
+  await app.press("现代整理本");
+  await app.waitFor("第 1 / 2 叶");
   await app.press("下一叶");
   await app.waitFor("第 2 / 2 叶");
   await app.press("下一叶");
@@ -38,9 +45,9 @@ test("turns leaves within the book", async () => {
 test("arms a seal from the stamp box", async () => {
   const app = await open(".");
   await app.press("压角章");
-  await app.waitFor("古籍批校本 · 共 2 叶 · 印 3 方 · 点纸面盖「压角章」");
+  await app.waitFor("刻本 · 共 1 叶 · 印 3 方 · 点纸面盖「压角章」");
   await app.press("压角章");
-  await app.waitFor("古籍批校本 · 共 2 叶 · 印 3 方");
+  await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
 });
 
 test("relayouts as the source is edited and reports bad markup", async () => {
@@ -58,7 +65,9 @@ test("shows the locate hint before the caret moves", async () => {
 
 test("follows the editor caret onto the paper and turns the leaf", async () => {
   const app = await open(".");
-  // 点进编辑器，光标跳到文末：最后一个字在第 2 叶，纸面自动翻过去并定位
+  // 现代整理本是两叶：点进编辑器，光标跳到文末，最后一个字在第 2 叶，纸面自动翻过去并定位
+  await app.press("现代整理本");
+  await app.waitFor("第 1 / 2 叶");
   await app.type("id:source", "");
   await app.keyboard.press("mod+down");
   await app.waitFor("第 2 / 2 叶");
@@ -87,7 +96,7 @@ test("switches to the Tongjian samples and opens them as the keben edition", asy
   await app.press("《通鑑・卷一》");
   await app.waitFor("刻本 · 共 2 叶 · 印 3 方");
   await app.press("《心經》");
-  await app.waitFor("古籍批校本 · 共 2 叶 · 印 3 方");
+  await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
 });
 
 test("compares one Tongjian text across all four presets", async () => {

@@ -345,6 +345,9 @@ fn modern_leaf_svg_is_bare_but_keeps_body_jiazhu_and_footnote() {
 
 // —— 阶段 4：印章 ——
 
+#[path = "../examples/support/xinjing_c1.rs"]
+mod c1;
+
 use guji_svg::parse_overlays;
 use std::collections::BTreeMap;
 
@@ -386,21 +389,9 @@ fn sidecar_overlays_match_the_golden_sample() {
 
 #[test]
 fn annotated_svg_embeds_all_three_stamps() {
-    let notes = NoteOptions::all().with_rooms(32.0 / 7.5, 24.0 / 7.5);
-    let options = LayoutOptions::new(PunctMode::Judou)
-        .with_revision(RevisionMode::Annotated)
-        .with_notes(notes)
-        .run_on();
-    let json = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/xinjing.tenglu.json"),
-    )
-    .unwrap();
-    let stamps = parse_overlays(&json).unwrap();
-    let mut layout = book().place_document(&doc(), &options);
-    book()
-        .place_overlays(&mut layout, &stamps, Some("annotated"))
-        .unwrap();
-    let svgs = render_pages(&layout.pages, &paper_with_stamps());
+    // C1 版式：侧车的三方章是列格锚点，要在 9 列 × 20 字的版式上才落得下
+    let layout = c1::layout(c1::Preset::Annotated);
+    let svgs = render_pages(&layout.pages, &c1::paper(c1::Preset::Annotated));
     let all = svgs.concat();
     for id in ["yinshou", "yajiao", "luokuan"] {
         assert!(
@@ -411,13 +402,6 @@ fn annotated_svg_embeds_all_three_stamps() {
     // 素材正文嵌进去了
     assert!(all.contains(">般</text>") || all.contains("般</text>"));
     assert!(all.contains("mix-blend-mode:multiply"));
-    // 落款章跟锚点走：应在锚点所在叶
-    let spot = layout.anchors.iter().find(|a| a.name == "落款").unwrap();
-    assert!(
-        svgs[spot.page].contains(r#"data-stamp="luokuan""#),
-        "落款章应在第 {} 叶",
-        spot.page + 1
-    );
 }
 
 #[test]
