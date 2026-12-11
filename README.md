@@ -35,16 +35,24 @@ NSH 提供屏幕绘制，**没有 PDF/SVG 导出**。所以引擎只产出「已
 需要 [NSH](https://nsh.dev/docs/rust) 0.5.x（以 `app/Cargo.toml` 为准，当前 0.5.1）与 Rust 1.99+。
 
 ```sh
-cargo run --manifest-path app/Cargo.toml   # 桌面窗口
-(cd app && nsh test)                       # 无头 UI 测试（只验证挂载）
+cargo run --manifest-path app/Cargo.toml   # 桌面窗口：左文右纸
+(cd app && nsh test)                       # 无头 UI 测试：预设切换、翻叶、印匣、编辑报错
 cargo test --workspace                     # 引擎 + SVG 写出器的单元/集成测试
 cargo run -p guji-svg --example xinjing_svg   # 把《心经》排成 SVG，输出到 samples/preview/
+cargo run -p nsh-app-app --example export_sample -- /tmp/tenglu   # 三个预设一键导出（同桌面端「导出 SVG」）
 ```
 
 预览文件，用浏览器直接打开：
 
 - `xinjing-normal.svg` / `xinjing-judou.svg` / `xinjing-baiwen.svg`：单网格三态对比（现代标点 / 句读圈点 / 白文）
-- `xinjing-leaf-1.svg`、`xinjing-leaf-2.svg`：整叶批校本——筒子页、四周双边乌丝栏、双黑鱼尾版心（「心經」+ 叶码）、句读，自动分页
+- `xinjing-leaf-1.svg`、`xinjing-leaf-2.svg`：整叶批校本——筒子页、四周双边乌丝栏、双黑鱼尾版心（「心經」+ 叶码）、句读、夹注、校改、侧批 / 眉批 / 脚注、印章，自动分页
+- `xinjing-modern-leaf-*.svg`：现代整理本（现代标点 + 净本，只留脚注、不盖章）
+- `xinjing-baiwen-leaf-*.svg`：影刻白文本（无标点、净本、不画批注，只盖压角章）
+
+## 桌面端：左文右纸
+
+左侧编辑源文本，右侧实时排出整叶古籍预览；工具栏一键切换「古籍批校本 / 现代整理本 / 影刻白文本」、翻叶、导出 SVG。
+印章直接在纸面上操作：印匣选印后点纸面落印，点选、拖拽、放大 / 缩小、左倾 / 右倾、撤印。规则见 `docs/format.md`「桌面端：左文右纸」。
 
 ## 参考
 

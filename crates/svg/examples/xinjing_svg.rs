@@ -6,6 +6,7 @@
 //!   四周双边乌丝栏、双黑鱼尾版心，并按侧车落下引首 / 压角 / 落款章
 //! - `xinjing-modern-leaf-{1,2,…}.svg`：现代标点（避头尾 + 挤压）+ 净本，同一套乌丝栏与版心；
 //!   按侧车 `presets.modern.show` 只留脚注、不盖印章
+//! - `xinjing-baiwen-leaf-{1,2,…}.svg`：影刻白文本——无标点、净本、不画批注，只盖压角章
 //!
 //! ```sh
 //! cargo run -p guji-svg --example xinjing_svg            # 输出到 samples/preview/
@@ -89,6 +90,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 现代本：presets.modern.show.overlays = false → 不盖章
     let modern_pages = book().layout_document(&doc, &modern);
     write_leaves(&modern_pages, &paper, &out_dir, "xinjing-modern-leaf")?;
+
+    // 影刻白文本：presets.baiwen —— 无标点、净本、不画批注，只盖 visible_in 含 baiwen 的章
+    let baiwen = LayoutOptions::new(PunctMode::None)
+        .with_revision(RevisionMode::Clean)
+        .with_notes(notes.show(false, false, false))
+        .run_on();
+    let mut baiwen_layout = book().place_document(&doc, &baiwen);
+    book().place_overlays(&mut baiwen_layout, &stamps, Some("baiwen"))?;
+    write_leaves(
+        &baiwen_layout.pages,
+        &paper,
+        &out_dir,
+        "xinjing-baiwen-leaf",
+    )?;
     Ok(())
 }
 

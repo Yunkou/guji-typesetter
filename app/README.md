@@ -1,5 +1,7 @@
 # 古籍排版
 
+誊录桌面端：左文右纸。状态与交互规则在 `src/model.rs`，画面与事件在 `src/lib.rs`；`examples/export_sample.rs` 走同一条导出路径。
+
 An app written in Rust: its UI is `src/lib.rs`, and `nsh.json` names the root component (`"root": "App"`).
 
 ```sh

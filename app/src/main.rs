@@ -18,7 +18,7 @@ fn main() -> impl std::process::Termination {
             title: "誊录".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "dev.tenglu.app".to_owned(),
-            size: (480, 640),
+            size: (1100, 780),
             ..Default::default()
         },
     )

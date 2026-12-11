@@ -184,3 +184,20 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 `guji-svg` 用手写解析器读 `overlays`（引擎零 JSON 依赖），渲染时按 `SvgOptions::stamp_assets`
 把印章 SVG 嵌进 `<g data-stamp=…>`（平移、旋转、透明度、`mix-blend-mode`）。
 批校本预览盖侧车里全部 `visible_in` 含 `annotated` 的章；现代本 `presets.modern.show.overlays = false`，不盖章。
+
+**桌面端：左文右纸**（阶段 5，`app/`）：`app/src/model.rs` 的 `Workspace` 持有源文本、侧车印章与当前预设，
+画面层（`app/src/lib.rs`）只把它的 `DocumentLayout` 画到 NSH Canvas、把事件翻成它的方法：
+
+| 操作 | 落在哪 | 规则 |
+| --- | --- | --- |
+| 左侧编辑源文本 | 文字流 | 每次改动重新 `parse` + `place_document` + `place_overlays`；写坏（解析错误、缺语义锚点）时状态栏报行号 / 印章 id，右侧保留上一版 |
+| 预设切换 | `presets` | 古籍批校本（judou + marked + 全部批注 + 盖章）/ 现代整理本（normal + revised + 只留脚注 + 不盖章）/ 影刻白文本（none + revised + 不画批注 + 盖 `visible_in` 含 `baiwen` 的章） |
+| 翻叶 | — | 上一叶 / 下一叶，夹在已排叶数内；重排后叶数变少会自动收回 |
+| 印匣落印 | `overlays` | 印匣选一方印，点纸面即落下：纸面锚点（当前叶、版框比例）、`visible_in` 为当前预设；盖一次就收回印匣 |
+| 点选 / 拖拽 | `overlays[].anchor` | 点中印章即选中（朱色虚线框）；按住拖动平移。锚点类型不变：纸面锚点改比例，语义锚点改 `dx_em / dy_em`，落款章仍跟着落款走 |
+| 缩放 / 倾角 / 撤印 | `size_em`、`rotation_deg` | 每次 ×1.1 或 ÷1.1、宽高同比，夹在 0.6–6 em；每次 ±2°，夹在 ±30°；撤印删掉选中的章 |
+| 导出 SVG | — | 三个预设各排一遍，写 `xinjing-{annotated,modern,baiwen}-leaf-N.svg` 与 `xinjing.overlays.json`（`{"tenglu":1,"overlays":[…]}`，能被 `parse_overlays` 原样读回）到 `~/Documents/Tenglu/`；命令行同路径：`cargo run -p nsh-app-app --example export_sample -- <目录>` |
+
+Canvas 上的印章素材以 `data:image/svg+xml` URI 交给 `Painter::draw_image`，按中心平移、旋转、`global_alpha`、
+`Composite::Multiply` 绘制，与 SVG 写出器的 `<g data-stamp>` 一致。
+
