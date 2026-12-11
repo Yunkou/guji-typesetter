@@ -7,8 +7,12 @@
 //! `svg_x = margins.left + block_width - engine_x`，`svg_y = margins.top + engine_y`。
 //! 字格在引擎坐标里向 x 增长方向（即向左）占一个字号，所以字格中心是
 //! `svg_x(origin.x) - size / 2`。
+//!
+//! 颜色：显示列表只带语义色（[`Color`]），色值在 [`SvgOptions`] 里定。
+//! 多页：整叶分页（`BookSpec::layout`）产出多份显示列表，用 [`render_pages`] 每页写一份 SVG，
+//! 画布大小取自各页的 `DisplayList::size`。
 
-use guji_engine::{DisplayList, Glyph, Item, Mark, Stroke};
+use guji_engine::{Color, DisplayList, Glyph, Item, Mark, Polygon, Stroke};
 use std::fmt::Write;
 
 /// 字形基线在字格里的位置（占字号的比例）。思源宋体 ascent 0.88、descent 0.12，
@@ -48,8 +52,10 @@ pub struct SvgOptions {
     pub paper: Option<String>,
     /// 正文与笔画的墨色
     pub ink: String,
-    /// 句读圈点的朱色
+    /// 句读圈点、朱丝栏、朱批的朱色
     pub vermilion: String,
+    /// 淡墨
+    pub muted: String,
     /// CSS `font-family` 回退链
     pub font_family: String,
 }
@@ -64,9 +70,25 @@ impl SvgOptions {
             paper: Some("#f3e9d2".to_owned()),
             ink: "#1b1612".to_owned(),
             vermilion: "#c0392b".to_owned(),
+            muted: "#8a8178".to_owned(),
             font_family:
                 "Source Han Serif SC, Noto Serif CJK SC, Songti SC, STSong, SimSun, Songti TC, serif"
                     .to_owned(),
+        }
+    }
+
+    /// 版面尺寸取显示列表自己声明的 `size`（未声明则为 0×0）。
+    pub fn fit(list: &DisplayList) -> Self {
+        let (width, height) = list.size.unwrap_or((0.0, 0.0));
+        Self::new(width, height)
+    }
+
+    /// 语义色 → 色值。
+    pub fn color(&self, color: Color) -> &str {
+        match color {
+            Color::Ink => &self.ink,
+            Color::Vermilion => &self.vermilion,
+            Color::Muted => &self.muted,
         }
     }
 
@@ -114,10 +136,27 @@ pub fn render(list: &DisplayList, options: &SvgOptions) -> String {
             Item::Glyph(glyph) => frame.glyph(&mut out, glyph),
             Item::Stroke(stroke) => frame.stroke(&mut out, stroke),
             Item::Mark(mark) => frame.mark(&mut out, mark),
+            Item::Polygon(polygon) => frame.polygon(&mut out, polygon),
         }
     }
     out.push_str("  </g>\n</svg>\n");
     out
+}
+
+/// 多页：每页一份独立 SVG。版面尺寸取各页的 `DisplayList::size`
+/// （未声明则沿用 `options` 的），纸色、留白、字体沿用 `options`。
+pub fn render_pages(pages: &[DisplayList], options: &SvgOptions) -> Vec<String> {
+    pages
+        .iter()
+        .map(|page| {
+            let mut page_options = options.clone();
+            if let Some((width, height)) = page.size {
+                page_options.block_width = width;
+                page_options.block_height = height;
+            }
+            render(page, &page_options)
+        })
+        .collect()
 }
 
 /// 引擎坐标 → SVG 坐标。
@@ -143,9 +182,14 @@ impl Frame<'_> {
         let baseline = self.y(glyph.origin.y) + BASELINE_RATIO * glyph.size;
         let mut text = String::new();
         escape_char(glyph.ch, &mut text);
+        // 墨色继承外层 <g> 的 fill，其它颜色才单写
+        let fill = match glyph.color {
+            Color::Ink => String::new(),
+            other => format!(r#" fill="{}""#, escape_attr(self.options.color(other))),
+        };
         let _ = writeln!(
             out,
-            r#"    <text x="{}" y="{}" font-size="{}">{}</text>"#,
+            r#"    <text x="{}" y="{}" font-size="{}"{fill}>{}</text>"#,
             num(center_x),
             num(baseline),
             num(glyph.size),
@@ -161,7 +205,7 @@ impl Frame<'_> {
             num(self.y(stroke.from.y)),
             num(self.x(stroke.to.x)),
             num(self.y(stroke.to.y)),
-            escape_attr(&self.options.ink),
+            escape_attr(self.options.color(stroke.color)),
             num(stroke.width)
         );
     }
@@ -172,7 +216,7 @@ impl Frame<'_> {
             num(self.y(mark.center.y)),
             num(mark.radius),
         );
-        let color = escape_attr(&self.options.vermilion);
+        let color = escape_attr(self.options.color(mark.color));
         if mark.filled {
             let _ = writeln!(
                 out,
@@ -185,6 +229,32 @@ impl Frame<'_> {
                 num(mark.radius * HOLLOW_STROKE_RATIO)
             );
         }
+    }
+
+    fn polygon(&self, out: &mut String, polygon: &Polygon) {
+        if polygon.points.len() < 3 {
+            return;
+        }
+        let points: Vec<String> = polygon
+            .points
+            .iter()
+            .map(|p| format!("{},{}", num(self.x(p.x)), num(self.y(p.y))))
+            .collect();
+        let fill = polygon
+            .fill
+            .map_or("none".to_owned(), |c| escape_attr(self.options.color(c)));
+        let stroke = polygon.stroke.map_or(String::new(), |(c, width)| {
+            format!(
+                r#" stroke="{}" stroke-width="{}" stroke-linejoin="miter""#,
+                escape_attr(self.options.color(c)),
+                num(width)
+            )
+        });
+        let _ = writeln!(
+            out,
+            r#"    <polygon points="{}" fill="{fill}"{stroke}/>"#,
+            points.join(" ")
+        );
     }
 }
 
@@ -234,15 +304,11 @@ mod tests {
     }
 
     fn list(items: Vec<Item>) -> DisplayList {
-        DisplayList { items }
+        DisplayList { size: None, items }
     }
 
     fn glyph(ch: char, x: f32, y: f32, size: f32) -> Item {
-        Item::Glyph(Glyph {
-            ch,
-            origin: Point { x, y },
-            size,
-        })
+        Item::Glyph(Glyph::new(ch, Point { x, y }, size))
     }
 
     #[test]
@@ -318,11 +384,11 @@ mod tests {
             left: 3.0,
         });
         let svg = render(
-            &list(vec![Item::Stroke(Stroke {
-                from: Point { x: 10.0, y: 0.0 },
-                to: Point { x: 10.0, y: 100.0 },
-                width: 0.5,
-            })]),
+            &list(vec![Item::Stroke(Stroke::new(
+                Point { x: 10.0, y: 0.0 },
+                Point { x: 10.0, y: 100.0 },
+                0.5,
+            ))]),
             &o,
         );
         assert!(
@@ -335,11 +401,11 @@ mod tests {
     fn filled_mark_is_a_solid_vermilion_dot() {
         let o = opts(20.0, 20.0);
         let svg = render(
-            &list(vec![Item::Mark(Mark {
-                center: Point { x: 2.5, y: 7.2 },
-                radius: 1.2,
-                filled: true,
-            })]),
+            &list(vec![Item::Mark(Mark::new(
+                Point { x: 2.5, y: 7.2 },
+                1.2,
+                true,
+            ))]),
             &o,
         );
         assert!(
@@ -352,11 +418,11 @@ mod tests {
     fn hollow_mark_is_a_stroked_ring() {
         let o = opts(20.0, 20.0);
         let svg = render(
-            &list(vec![Item::Mark(Mark {
-                center: Point { x: 2.5, y: 7.2 },
-                radius: 1.2,
-                filled: false,
-            })]),
+            &list(vec![Item::Mark(Mark::new(
+                Point { x: 2.5, y: 7.2 },
+                1.2,
+                false,
+            ))]),
             &o,
         );
         assert!(
@@ -426,6 +492,125 @@ mod tests {
             render(&DisplayList::default(), &o)
                 .contains(r##"<rect width="100%" height="100%" fill="#f3e9d2"/>"##)
         );
+    }
+
+    #[test]
+    fn semantic_colors_map_to_option_colors() {
+        let o = opts(20.0, 20.0);
+        let mut red = Glyph::new('批', Point { x: 0.0, y: 0.0 }, 10.0);
+        red.color = Color::Vermilion;
+        let mut zhusi = Stroke::new(Point { x: 5.0, y: 0.0 }, Point { x: 5.0, y: 20.0 }, 0.5);
+        zhusi.color = Color::Vermilion;
+        let mut muted = Mark::new(Point { x: 2.0, y: 2.0 }, 1.0, true);
+        muted.color = Color::Muted;
+        let svg = render(
+            &list(vec![
+                Item::Glyph(red),
+                Item::Stroke(zhusi),
+                Item::Mark(muted),
+                glyph('墨', 10.0, 0.0, 10.0),
+            ]),
+            &o,
+        );
+        assert!(
+            svg.contains(r##"font-size="10" fill="#c0392b">批</text>"##),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(r##"stroke="#c0392b" stroke-width="0.5""##),
+            "{svg}"
+        );
+        assert!(svg.contains(r##"r="1" fill="#8a8178"/>"##), "{svg}");
+        // 墨字不重复写 fill，继承外层
+        assert!(svg.contains(r#"font-size="10">墨</text>"#), "{svg}");
+    }
+
+    fn tail(fill: Option<Color>, stroke: Option<(Color, f32)>) -> Item {
+        Item::Polygon(Polygon {
+            points: vec![
+                Point { x: 0.0, y: 0.0 },
+                Point { x: 10.0, y: 0.0 },
+                Point { x: 5.0, y: 4.0 },
+            ],
+            fill,
+            stroke,
+        })
+    }
+
+    #[test]
+    fn black_fishtail_is_a_filled_mirrored_polygon() {
+        let o = opts(20.0, 20.0).with_margins(Margins::uniform(1.0));
+        let svg = render(&list(vec![tail(Some(Color::Ink), None)]), &o);
+        // x 镜像：1 + 20 - x
+        assert!(
+            svg.contains(r##"<polygon points="21,1 11,1 16,5" fill="#1b1612"/>"##),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn white_fishtail_is_outlined_and_unfilled() {
+        let svg = render(
+            &list(vec![tail(None, Some((Color::Ink, 0.4)))]),
+            &opts(20.0, 20.0),
+        );
+        assert!(
+            svg.contains(
+                r##"fill="none" stroke="#1b1612" stroke-width="0.4" stroke-linejoin="miter"/>"##
+            ),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn degenerate_polygon_is_skipped() {
+        let svg = render(
+            &list(vec![Item::Polygon(Polygon {
+                points: vec![Point { x: 0.0, y: 0.0 }],
+                fill: Some(Color::Ink),
+                stroke: None,
+            })]),
+            &opts(20.0, 20.0),
+        );
+        assert!(!svg.contains("<polygon"));
+    }
+
+    #[test]
+    fn fit_and_render_pages_use_each_pages_declared_size() {
+        let a = DisplayList {
+            size: Some((40.0, 50.0)),
+            items: vec![],
+        };
+        let b = DisplayList {
+            size: Some((60.0, 50.0)),
+            items: vec![],
+        };
+        assert_eq!(SvgOptions::fit(&a).paper_size(), (40.0, 50.0));
+        let base = SvgOptions::new(1.0, 1.0).with_margins(Margins::uniform(5.0));
+        let svgs = render_pages(&[a, b], &base);
+        assert_eq!(svgs.len(), 2);
+        assert!(svgs[0].contains(r#"width="50" height="60""#), "{}", svgs[0]);
+        assert!(svgs[1].contains(r#"width="70" height="60""#), "{}", svgs[1]);
+    }
+
+    #[test]
+    fn book_spread_renders_frame_fishtails_and_banxin() {
+        use guji_engine::{BanxinSpec, BookSpec};
+        let book = BookSpec::new(PageSpec::new(3, 12, 10.0).with_column_pitch_em(1.2))
+            .spread(BanxinSpec::new(16.0, "心經"));
+        let src: String = "天".repeat(80);
+        let pages = book.layout(&src, PunctMode::None);
+        assert_eq!(pages.len(), 2);
+        let svgs = render_pages(&pages, &SvgOptions::new(0.0, 0.0));
+        for (i, svg) in svgs.iter().enumerate() {
+            assert_eq!(svg.matches("<polygon").count(), 2, "双鱼尾");
+            // 外框 4 + 内框 4 + 界行 2×2 + 版心边线 2
+            assert_eq!(svg.matches("<line").count(), 14);
+            let leaf = ["一", "二"][i];
+            assert!(svg.contains(&format!(">{leaf}</text>")), "叶码 {leaf}");
+        }
+        assert_eq!(svgs[0].matches(">天</text>").count(), 72);
+        assert_eq!(svgs[1].matches(">天</text>").count(), 8);
     }
 
     // —— 与引擎端到端：同一段文字，三种标点模式 ——

@@ -11,8 +11,8 @@
     "margins_mm": { "top": 32, "bottom": 24, "left": 14, "right": 14 },
     "leaf": { "layout": "folded", "side": "right" },
     "grid": {
-      "columns": 9,
-      "chars_per_column": 18,
+      "columns": 8,
+      "chars_per_column": 16,
       "font_size_mm": 7.5,
       "column_pitch_em": 1.35
     }

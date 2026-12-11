@@ -41,7 +41,10 @@ cargo test --workspace                     # 引擎 + SVG 写出器的单元/集
 cargo run -p guji-svg --example xinjing_svg   # 把《心经》排成 SVG，输出到 samples/preview/
 ```
 
-三个预览文件：`xinjing-normal.svg`（现代标点）、`xinjing-judou.svg`（句读圈点）、`xinjing-baiwen.svg`（白文），用浏览器直接打开。
+预览文件，用浏览器直接打开：
+
+- `xinjing-normal.svg` / `xinjing-judou.svg` / `xinjing-baiwen.svg`：单网格三态对比（现代标点 / 句读圈点 / 白文）
+- `xinjing-leaf-1.svg`、`xinjing-leaf-2.svg`：整叶批校本——筒子页、四周双边乌丝栏、双黑鱼尾版心（「心經」+ 叶码）、句读，自动分页
 
 ## 参考
 

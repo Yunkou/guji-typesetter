@@ -86,19 +86,30 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 "paper":   { "width_mm": 200, "height_mm": 290, "color": "#f3e9d2" },
 "margins_mm": { "top": 32, "bottom": 24, "left": 14, "right": 14 },   // 天头、地脚、左右
 "leaf":    { "layout": "folded", "side": "right" },                   // 筒子页：folded；单叶：single
-"grid":    { "columns": 9, "chars_per_column": 18, "font_size_mm": 7.5, "column_pitch_em": 1.35 }
+"grid":    { "columns": 8, "chars_per_column": 16, "font_size_mm": 7.5, "column_pitch_em": 1.35 }
 ```
 
-`columns` 是**每半叶**的列数。`column_pitch_em` 是列距（含界行）占字号的倍数，当前引擎固定为 1，阶段 1 接入。
+`columns` 是**每半叶**的列数（样例取「八行十六字」，《心经》260 字正好排满一叶、溢出到第二叶，用来演示分页）。
+`column_pitch_em` 是列距（相邻两列中线距离，含界行与留白）占字号的倍数，对应引擎 `PageSpec::with_column_pitch_em`；字在列内居中。
+`leaf.layout`：`folded`（筒子页，引擎 `LeafLayout::Spread`：右半叶 → 版心 → 左半叶）/ `single`（单半叶，`LeafLayout::HalfLeaf`，不画版心）。
 
 ### `ruling`（乌丝栏）
 
-- `frame`：版框。`style` 为 `double`（四周双边）/ `single` / `none`，另有外框粗、内框粗、间距、颜色。
-- `column_lines`：界行。`kind: "wusi"`（乌丝栏，墨线）。朱丝栏将来用 `"zhusi"` 加颜色。
+- `frame`：版框。`style` 为 `double`（四周双边）/ `double_sides`（左右双边、上下单边）/ `single` / `none`，另有外框粗、内框粗、间距、颜色。
+  引擎对应 `FrameStyle::{DoubleAll, DoubleSides, Single, None}`，外粗内细两道框都以 `Item::Stroke` 输出。
+- `column_lines`：界行。`kind: "wusi"`（乌丝栏，墨线）/ `"zhusi"`（朱丝栏，朱线；版框、版心边线、鱼尾随之用朱）/ `"none"`（不画界行，版框照画）。
+  引擎对应 `RulingKind`。每半叶 `columns - 1` 条界行，半叶与版框、版心相接处由版框线与版心边线代替。
 
 ### `banxin`（版心）
 
 `elements` 自上而下排布：`fishtail`（`style` 黑/白，`position` upper/lower，`direction` 方向）、`book_title`（竖排书名）、`leaf_number`（叶码，`numerals: "hanzi"`）。
+
+引擎对应 `BanxinSpec`（`crates/engine/src/book.rs`）：
+
+- 上鱼尾平边朝上、分叉朝下，顶边在版框内高 18% 处；下鱼尾平边朝下、分叉朝上，底边在 82% 处。上下都有即「双鱼尾」。
+  黑鱼尾是实心 `Item::Polygon`，白鱼尾只描边。几何由引擎算好，渲染器不硬编码。
+- 书名排在上鱼尾之下，叶码（`hanzi_numeral`：一、二……十、十一……一百零五）排在下鱼尾之下，版心字号默认版心宽的 0.6。
+- 一个筒子页是一叶，第 *i* 页叶码为 *i*。
 
 ### `presets`
 
@@ -138,4 +149,7 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 
 ### 与引擎的关系
 
-引擎只产出 `DisplayList`。阶段 4 会给它加 `Item::Stamp`；侧车只提供参数，不承载排版结果。
+引擎只产出 `DisplayList`。整叶排版 `BookSpec::layout(text, mode) -> Vec<DisplayList>` 每页一份，
+原点在**版框外缘右上角**（与 `overlays` 的 `"origin": "frame"` 一致），`DisplayList::size` 是含版框的页面尺寸；
+天头、地脚、左右留白（`margins_mm`）由渲染器加在外面。正文里的 `\n` 是强制换列（排版层用，不是源文本语法）。
+显示列表里的颜色是语义色 `Color::{Ink, Vermilion, Muted}`，色值由渲染器决定。阶段 4 会给它加 `Item::Stamp`；侧车只提供参数，不承载排版结果。

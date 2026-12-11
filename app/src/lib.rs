@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use guji_engine::{DisplayList, Item, PageSpec, PunctMode, VerticalGrid};
+use guji_engine::{Color, DisplayList, Item, PageSpec, PunctMode, VerticalGrid};
 use nsh_base::{input, theme};
 use nsh_core::canvas::CanvasTextBaseline;
 use nsh_core::element::FontAsset;
@@ -21,6 +21,8 @@ const CHARS_PER_COLUMN: u32 = 10;
 const FONT_SIZE: f32 = 30.0;
 /// 句读圈点与光标的朱色。不占字格，所以固定色不随主题走。
 const VERMILION: u32 = 0xc0392b;
+/// 淡墨。
+const MUTED: u32 = 0x8a8178;
 
 const MODES: [(PunctMode, &str); 3] = [
     (PunctMode::Normal, "现代标点"),
@@ -145,7 +147,11 @@ pub fn App() -> impl IntoElement {
                             move |written: &str| commit(written)
                         })
                         .on_composition_change(move |c: &Composition| {
-                            composing.set(if c.composing { c.text.clone() } else { String::new() })
+                            composing.set(if c.composing {
+                                c.text.clone()
+                            } else {
+                                String::new()
+                            })
                         }),
                 ),
         )
@@ -162,6 +168,24 @@ fn flip(x: f32, block_width: f32) -> f32 {
     block_width - x
 }
 
+/// 语义色 → 填充色。墨随主题前景走；朱与淡墨是固定色。
+fn fill_with(painter: Painter, ink: Color) -> Painter {
+    match ink {
+        Color::Ink => painter.fill_color(color(theme().foreground)),
+        Color::Vermilion => painter.fill_color(rgb(VERMILION)),
+        Color::Muted => painter.fill_color(rgb(MUTED)),
+    }
+}
+
+/// 语义色 → 描边色。
+fn stroke_with(painter: Painter, ink: Color) -> Painter {
+    match ink {
+        Color::Ink => painter.stroke_color(color(theme().foreground)),
+        Color::Vermilion => painter.stroke_color(rgb(VERMILION)),
+        Color::Muted => painter.stroke_color(rgb(MUTED)),
+    }
+}
+
 /// `fill_text` 的 y 是基线，不是字格顶边。用 Middle 基线比字格中心，字才落在格子里。
 fn paint(page: &DisplayList, grid: &VerticalGrid, cursor: usize, pending: &str) -> Painter {
     let spec = grid.spec();
@@ -175,20 +199,19 @@ fn paint(page: &DisplayList, grid: &VerticalGrid, cursor: usize, pending: &str) 
 
     for item in &page.items {
         painter = match item {
-            Item::Glyph(glyph) => painter
-                .fill_color(color(theme().foreground))
-                .fill_text(
-                    &glyph.ch.to_string(),
-                    flip_x(glyph.origin.x + glyph.size),
-                    glyph.origin.y + glyph.size / 2.0,
-                ),
-            Item::Stroke(stroke) => painter
-                .begin_path()
-                .move_to(flip_x(stroke.from.x), stroke.from.y)
-                .line_to(flip_x(stroke.to.x), stroke.to.y)
-                .line_width(stroke.width)
-                .stroke_color(rgb(VERMILION))
-                .stroke(),
+            Item::Glyph(glyph) => fill_with(painter, glyph.color).fill_text(
+                &glyph.ch.to_string(),
+                flip_x(glyph.origin.x + glyph.size),
+                glyph.origin.y + glyph.size / 2.0,
+            ),
+            Item::Stroke(stroke) => {
+                let path = painter
+                    .begin_path()
+                    .move_to(flip_x(stroke.from.x), stroke.from.y)
+                    .line_to(flip_x(stroke.to.x), stroke.to.y)
+                    .line_width(stroke.width);
+                stroke_with(path, stroke.color).stroke()
+            }
             // 句读：圆点不占格，挂在锚字右下角。
             Item::Mark(mark) => {
                 let ring = painter.begin_path().arc(
@@ -199,12 +222,29 @@ fn paint(page: &DisplayList, grid: &VerticalGrid, cursor: usize, pending: &str) 
                     std::f32::consts::TAU,
                 );
                 if mark.filled {
-                    ring.fill_color(rgb(VERMILION)).fill()
+                    fill_with(ring, mark.color).fill()
                 } else {
-                    ring.line_width(mark.radius * 0.5)
-                        .stroke_color(rgb(VERMILION))
-                        .stroke()
+                    stroke_with(ring.line_width(mark.radius * 0.5), mark.color).stroke()
                 }
+            }
+            // 鱼尾等多边形：引擎给好顶点，这里只连线、填色、描边。
+            Item::Polygon(polygon) => {
+                let mut points = polygon.points.iter();
+                let Some(first) = points.next() else {
+                    continue;
+                };
+                let mut path = painter.begin_path().move_to(flip_x(first.x), first.y);
+                for point in points {
+                    path = path.line_to(flip_x(point.x), point.y);
+                }
+                path = path.close_path();
+                if let Some(fill) = polygon.fill {
+                    path = fill_with(path, fill).fill();
+                }
+                if let Some((stroke, width)) = polygon.stroke {
+                    path = stroke_with(path.line_width(width), stroke).stroke();
+                }
+                path
             }
         };
     }
@@ -223,9 +263,11 @@ fn paint(page: &DisplayList, grid: &VerticalGrid, cursor: usize, pending: &str) 
             .stroke_color(rgb(VERMILION))
             .stroke();
         if !pending.is_empty() {
-            painter = painter
-                .fill_color(rgb(VERMILION))
-                .fill_text(pending, flip_x(origin.x + size), origin.y + size / 2.0);
+            painter = painter.fill_color(rgb(VERMILION)).fill_text(
+                pending,
+                flip_x(origin.x + size),
+                origin.y + size / 2.0,
+            );
         }
     }
 

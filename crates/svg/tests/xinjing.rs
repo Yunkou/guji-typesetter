@@ -63,3 +63,59 @@ fn first_character_sits_in_the_top_right_corner() {
         &svg[..400.min(svg.len())]
     );
 }
+
+// —— 阶段 1：整叶分页 ——
+
+use guji_engine::{BanxinSpec, BookSpec};
+use guji_svg::render_pages;
+
+/// 与 `examples/xinjing_svg.rs` 同一套行款：每半叶 8 列 × 16 字、列距 1.35em、版心 1.6em。
+fn book() -> BookSpec {
+    BookSpec::new(PageSpec::new(8, 16, 30.0).with_column_pitch_em(1.35))
+        .spread(BanxinSpec::new(48.0, "心經"))
+}
+
+fn body_glyphs(page: &guji_engine::DisplayList) -> String {
+    page.glyphs()
+        .filter(|g| g.size == 30.0)
+        .map(|g| g.ch)
+        .collect()
+}
+
+#[test]
+fn xinjing_judou_spills_onto_a_second_leaf_without_losing_text() {
+    let body = body();
+    let pages = book().layout(&body, PunctMode::Judou);
+    // 一叶 2×8×16 = 256 格，正文 260 字：第二叶 4 字
+    assert_eq!(pages.len(), 2);
+    let text: String = pages.iter().map(body_glyphs).collect();
+    let expected: String = body.chars().filter(|c| !is_punct(*c)).collect();
+    assert_eq!(text, expected);
+    assert_eq!(body_glyphs(&pages[1]).chars().count(), 4);
+    // 每个句读都在，且各页标记数之和与单网格一致
+    let marks: usize = pages.iter().map(|p| p.marks().count()).sum();
+    assert_eq!(
+        marks,
+        grid().layout_punct(&body, PunctMode::Judou).marks().count()
+    );
+}
+
+#[test]
+fn every_leaf_svg_has_frame_fishtails_title_and_its_leaf_number() {
+    let pages = book().layout(&body(), PunctMode::Judou);
+    let svgs = render_pages(
+        &pages,
+        &SvgOptions::new(0.0, 0.0).with_margins(Margins::uniform(30.0)),
+    );
+    for (svg, leaf) in svgs.iter().zip(["一", "二"]) {
+        assert_eq!(svg.matches("<polygon").count(), 2, "双黑鱼尾");
+        // 外框 4 + 内框 4 + 界行 7×2 + 版心边线 2
+        assert_eq!(svg.matches("<line").count(), 24);
+        assert!(svg.contains(">心</text>") && svg.contains(">經</text>"));
+        assert!(svg.contains(&format!(">{leaf}</text>")), "缺叶码 {leaf}");
+        assert_eq!(
+            svg.matches("<text ").count(),
+            svg.matches("</text>").count()
+        );
+    }
+}

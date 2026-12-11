@@ -1,0 +1,866 @@
+//! 整叶排版：乌丝栏（版框 + 界行）、版心（鱼尾、书名、叶码）与多页分页。
+//!
+//! 坐标原点在**版框外缘右上角**，x 向左增长，与侧车 `overlays` 的 `"origin": "frame"` 一致。
+//! 天头、地脚、左右留白属于纸张，由渲染器加在外面。
+//!
+//! 筒子页（[`LeafLayout::Spread`]）从右往左依次是：**右半叶（前叶）→ 版心 → 左半叶（后叶）**。
+//! 正文排满右半叶流向左半叶，排满一叶开下一叶，叶码递增。
+
+use crate::grid::{Placed, flow, judou_mark};
+use crate::{Color, DisplayList, Glyph, Item, PageSpec, Point, Polygon, PunctMode, Stroke};
+
+/// 界行（栏线）种类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RulingKind {
+    /// 乌丝栏：墨线
+    #[default]
+    Wusi,
+    /// 朱丝栏：朱线
+    Zhusi,
+    /// 无界行（版框照画，墨色）
+    None,
+}
+
+impl RulingKind {
+    /// 界行颜色；`None` 不画界行。
+    pub fn line_color(self) -> Option<Color> {
+        match self {
+            RulingKind::Wusi => Some(Color::Ink),
+            RulingKind::Zhusi => Some(Color::Vermilion),
+            RulingKind::None => None,
+        }
+    }
+
+    /// 版框、版心边线与鱼尾的颜色：跟界行同色，无界行时用墨。
+    pub fn frame_color(self) -> Color {
+        self.line_color().unwrap_or(Color::Ink)
+    }
+}
+
+/// 版框样式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FrameStyle {
+    /// 四周双边：外粗内细两道框
+    #[default]
+    DoubleAll,
+    /// 左右双边：左右两道，上下单边
+    DoubleSides,
+    /// 四周单边
+    Single,
+    /// 不画版框
+    None,
+}
+
+/// 乌丝栏：版框与界行的线型。长度均为引擎单位。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RulingSpec {
+    pub kind: RulingKind,
+    pub frame: FrameStyle,
+    /// 外框线宽（粗）
+    pub outer_width: f32,
+    /// 内框线宽（细）
+    pub inner_width: f32,
+    /// 外框与内框之间的净空
+    pub gap: f32,
+    /// 界行线宽
+    pub line_width: f32,
+}
+
+impl RulingSpec {
+    /// 四周双边乌丝栏，线宽按字号比例取（对齐样例侧车：字号 7.5mm 时外 0.7、内 0.25、距 1.2、界行 0.2）。
+    pub fn wusi(font_size: f32) -> Self {
+        Self {
+            kind: RulingKind::Wusi,
+            frame: FrameStyle::DoubleAll,
+            outer_width: 0.09 * font_size,
+            inner_width: 0.035 * font_size,
+            gap: 0.16 * font_size,
+            line_width: 0.03 * font_size,
+        }
+    }
+
+    pub fn with_kind(mut self, kind: RulingKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    pub fn with_frame(mut self, frame: FrameStyle) -> Self {
+        self.frame = frame;
+        self
+    }
+
+    fn double_band(&self) -> f32 {
+        self.outer_width + self.gap + self.inner_width
+    }
+
+    /// 版框占去的厚度（左右, 上下）：版框外缘到版框内侧面的距离。
+    pub fn insets(&self) -> (f32, f32) {
+        match self.frame {
+            FrameStyle::DoubleAll => (self.double_band(), self.double_band()),
+            FrameStyle::DoubleSides => (self.double_band(), self.outer_width),
+            FrameStyle::Single => (self.outer_width, self.outer_width),
+            FrameStyle::None => (0.0, 0.0),
+        }
+    }
+}
+
+/// 鱼尾样式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FishtailStyle {
+    /// 黑鱼尾：实心
+    Black,
+    /// 白鱼尾：只勾轮廓
+    White,
+}
+
+/// 版心（中缝）。上下各一只鱼尾即「双鱼尾」。
+#[derive(Debug, Clone, PartialEq)]
+pub struct BanxinSpec {
+    /// 版心宽（引擎单位）
+    pub width: f32,
+    /// 上鱼尾：平边朝上、分叉朝下（`None` 不画）
+    pub upper: Option<FishtailStyle>,
+    /// 下鱼尾：平边朝下、分叉朝上（`None` 不画）
+    pub lower: Option<FishtailStyle>,
+    /// 版心书名 / 篇名，竖排小字，排在上鱼尾之下
+    pub title: String,
+    /// 版心字号
+    pub title_size: f32,
+    /// 是否在下鱼尾之下印汉字叶码
+    pub leaf_number: bool,
+}
+
+impl BanxinSpec {
+    /// 双黑鱼尾、带叶码，版心字号取版心宽的 0.6。
+    pub fn new(width: f32, title: &str) -> Self {
+        Self {
+            width,
+            upper: Some(FishtailStyle::Black),
+            lower: Some(FishtailStyle::Black),
+            title: title.to_owned(),
+            title_size: 0.6 * width,
+            leaf_number: true,
+        }
+    }
+
+    pub fn with_fishtails(
+        mut self,
+        upper: Option<FishtailStyle>,
+        lower: Option<FishtailStyle>,
+    ) -> Self {
+        self.upper = upper;
+        self.lower = lower;
+        self
+    }
+}
+
+/// 一页是单个半叶还是整个筒子页。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LeafLayout {
+    /// 单半叶：一块版框，不画版心
+    HalfLeaf,
+    /// 筒子页：右半叶 + 版心 + 左半叶
+    #[default]
+    Spread,
+}
+
+/// 鱼尾高度占版心宽的比例；分叉深度占鱼尾高度的比例。
+const FISHTAIL_HEIGHT: f32 = 0.55;
+const FISHTAIL_NOTCH: f32 = 0.5;
+/// 上鱼尾顶边、下鱼尾底边在版框内高中的位置（自上而下的比例）。
+const UPPER_FISHTAIL_AT: f32 = 0.18;
+const LOWER_FISHTAIL_AT: f32 = 0.82;
+
+/// 整叶版式：行款 + 乌丝栏 + 版心 + 半叶/筒子页。
+#[derive(Debug, Clone, PartialEq)]
+pub struct BookSpec {
+    /// 行款。`columns` 是**每半叶**的列数。
+    pub grid: PageSpec,
+    pub layout: LeafLayout,
+    pub ruling: RulingSpec,
+    /// 版心；只在 `Spread` 下绘制
+    pub banxin: Option<BanxinSpec>,
+    /// 版框内侧到首字 / 末字的上下留白
+    pub padding: f32,
+}
+
+impl BookSpec {
+    /// 单半叶、四周双边乌丝栏、无版心，上下留白 0.25em。
+    pub fn new(grid: PageSpec) -> Self {
+        Self {
+            grid,
+            layout: LeafLayout::HalfLeaf,
+            ruling: RulingSpec::wusi(grid.font_size),
+            banxin: None,
+            padding: 0.25 * grid.font_size,
+        }
+    }
+
+    /// 改为筒子页，并设置版心。
+    pub fn spread(mut self, banxin: BanxinSpec) -> Self {
+        self.layout = LeafLayout::Spread;
+        self.banxin = Some(banxin);
+        self
+    }
+
+    pub fn with_ruling(mut self, ruling: RulingSpec) -> Self {
+        self.ruling = ruling;
+        self
+    }
+
+    pub fn with_padding(mut self, padding: f32) -> Self {
+        self.padding = padding;
+        self
+    }
+
+    /// 一页有几个半叶。
+    pub fn halves(&self) -> usize {
+        match self.layout {
+            LeafLayout::HalfLeaf => 1,
+            LeafLayout::Spread => 2,
+        }
+    }
+
+    /// 实际绘制的版心宽（半叶模式为 0）。
+    pub fn banxin_width(&self) -> f32 {
+        match (self.layout, &self.banxin) {
+            (LeafLayout::Spread, Some(banxin)) => banxin.width,
+            _ => 0.0,
+        }
+    }
+
+    fn half_width(&self) -> f32 {
+        self.grid.block_size().0
+    }
+
+    /// 版框内的尺寸（宽, 高）。
+    pub fn content_size(&self) -> (f32, f32) {
+        (
+            self.halves() as f32 * self.half_width() + self.banxin_width(),
+            self.grid.block_size().1 + 2.0 * self.padding,
+        )
+    }
+
+    /// 整页（含版框）的尺寸（宽, 高）——即 `DisplayList::size`。
+    pub fn page_size(&self) -> (f32, f32) {
+        let (w, h) = self.content_size();
+        let (ih, iv) = self.ruling.insets();
+        (w + 2.0 * ih, h + 2.0 * iv)
+    }
+
+    /// 一页装得下多少格。
+    pub fn cells_per_page(&self) -> usize {
+        self.halves() * self.grid.cells()
+    }
+
+    /// 第 `half` 个半叶（0 = 右/前叶）的右缘 x。
+    fn half_right(&self, half: usize) -> f32 {
+        self.ruling.insets().0 + half as f32 * (self.half_width() + self.banxin_width())
+    }
+
+    /// 页内第 `index` 格（字形）的原点。超出一页返回 `None`。
+    pub fn cell_origin(&self, index: usize) -> Option<Point> {
+        let per_half = self.grid.cells();
+        if index >= self.cells_per_page() || per_half == 0 {
+            return None;
+        }
+        let rows = self.grid.rows();
+        let (half, local) = (index / per_half, index % per_half);
+        let (column, row) = (local / rows, local % rows);
+        Some(Point {
+            x: self.half_right(half) + column as f32 * self.grid.pitch() + self.grid.column_inset(),
+            y: self.ruling.insets().1 + self.padding + row as f32 * self.grid.font_size,
+        })
+    }
+
+    /// 排版并分页：返回每页一份显示列表（至少一页）。第 `i` 页的叶码是 `i + 1`。
+    ///
+    /// 每页先画版框、界行、版心，再画正文与句读。不丢字。
+    pub fn layout(&self, source: &str, mode: PunctMode) -> Vec<DisplayList> {
+        let per_page = self.cells_per_page().max(1);
+        let placed = flow(source, mode, self.grid.rows());
+        let last_cell = placed
+            .iter()
+            .filter_map(|p| match p {
+                Placed::Glyph { cell, .. } => Some(*cell),
+                Placed::Mark { .. } => None,
+            })
+            .max();
+        let page_count = last_cell.map_or(1, |cell| cell / per_page + 1);
+
+        let mut pages: Vec<DisplayList> = (0..page_count)
+            .map(|index| self.skeleton(index as u32 + 1))
+            .collect();
+        let size = self.grid.font_size;
+        for p in placed {
+            match p {
+                Placed::Glyph { ch, cell } => {
+                    if let Some(origin) = self.cell_origin(cell % per_page) {
+                        pages[cell / per_page]
+                            .items
+                            .push(Item::Glyph(Glyph::new(ch, origin, size)));
+                    }
+                }
+                Placed::Mark { anchor, filled } => {
+                    if let Some(origin) = self.cell_origin(anchor % per_page) {
+                        pages[anchor / per_page]
+                            .items
+                            .push(Item::Mark(judou_mark(origin, size, filled)));
+                    }
+                }
+            }
+        }
+        pages
+    }
+
+    /// 一页的骨架：版框、界行、版心（叶码 `leaf`）。
+    pub fn skeleton(&self, leaf: u32) -> DisplayList {
+        let mut list = DisplayList {
+            size: Some(self.page_size()),
+            items: Vec::new(),
+        };
+        self.frame(&mut list);
+        self.column_lines(&mut list);
+        self.banxin_items(&mut list, leaf);
+        list
+    }
+
+    fn frame(&self, list: &mut DisplayList) {
+        let r = &self.ruling;
+        let color = r.kind.frame_color();
+        let (w, h) = self.page_size();
+        let (_, inset_v) = r.insets();
+        let o = r.outer_width / 2.0;
+        let i = r.outer_width + r.gap + r.inner_width / 2.0;
+        match r.frame {
+            FrameStyle::None => {}
+            FrameStyle::Single => rect(list, o, o, w - o, h - o, r.outer_width, color),
+            FrameStyle::DoubleAll => {
+                rect(list, o, o, w - o, h - o, r.outer_width, color);
+                rect(list, i, i, w - i, h - i, r.inner_width, color);
+            }
+            FrameStyle::DoubleSides => {
+                rect(list, o, o, w - o, h - o, r.outer_width, color);
+                for x in [i, w - i] {
+                    line(list, (x, inset_v), (x, h - inset_v), r.inner_width, color);
+                }
+            }
+        }
+    }
+
+    /// 列间界行：每半叶 `columns - 1` 条；筒子页无版心时两半叶之间再加一条。
+    fn column_lines(&self, list: &mut DisplayList) {
+        let r = &self.ruling;
+        let Some(color) = r.kind.line_color() else {
+            return;
+        };
+        let (_, h) = self.page_size();
+        let (_, inset_v) = r.insets();
+        let pitch = self.grid.pitch();
+        for half in 0..self.halves() {
+            let right = self.half_right(half);
+            for k in 1..self.grid.columns {
+                let x = right + k as f32 * pitch;
+                line(list, (x, inset_v), (x, h - inset_v), r.line_width, color);
+            }
+        }
+        if self.layout == LeafLayout::Spread && self.banxin_width() == 0.0 {
+            let x = self.half_right(1);
+            line(list, (x, inset_v), (x, h - inset_v), r.line_width, color);
+        }
+    }
+
+    fn banxin_items(&self, list: &mut DisplayList, leaf: u32) {
+        let (LeafLayout::Spread, Some(banxin)) = (self.layout, &self.banxin) else {
+            return;
+        };
+        let r = &self.ruling;
+        let color = r.kind.frame_color();
+        let (_, h) = self.page_size();
+        let (_, inset_v) = r.insets();
+        let content_h = h - 2.0 * inset_v;
+        let right = self.half_right(0) + self.half_width();
+        let left = right + banxin.width;
+        let mid = (right + left) / 2.0;
+
+        // 版心左右边线
+        for x in [right, left] {
+            line(list, (x, inset_v), (x, h - inset_v), r.line_width, color);
+        }
+
+        let tail_h = FISHTAIL_HEIGHT * banxin.width;
+        let notch = FISHTAIL_NOTCH * tail_h;
+        let upper_top = inset_v + UPPER_FISHTAIL_AT * content_h;
+        let lower_bottom = inset_v + LOWER_FISHTAIL_AT * content_h;
+
+        if let Some(style) = banxin.upper {
+            // 平边在上，分叉朝下
+            let pts = [
+                (right, upper_top),
+                (left, upper_top),
+                (left, upper_top + tail_h),
+                (mid, upper_top + tail_h - notch),
+                (right, upper_top + tail_h),
+            ];
+            list.items
+                .push(Item::Polygon(fishtail(&pts, style, color, r.line_width)));
+        }
+        if let Some(style) = banxin.lower {
+            // 平边在下，分叉朝上
+            let pts = [
+                (right, lower_bottom),
+                (left, lower_bottom),
+                (left, lower_bottom - tail_h),
+                (mid, lower_bottom - tail_h + notch),
+                (right, lower_bottom - tail_h),
+            ];
+            list.items
+                .push(Item::Polygon(fishtail(&pts, style, color, r.line_width)));
+        }
+
+        let ts = banxin.title_size;
+        let glyph_x = right + (banxin.width - ts) / 2.0;
+        let column = |text: &str, top: f32, list: &mut DisplayList| {
+            for (k, ch) in text.chars().enumerate() {
+                list.items.push(Item::Glyph(Glyph::new(
+                    ch,
+                    Point {
+                        x: glyph_x,
+                        y: top + k as f32 * ts,
+                    },
+                    ts,
+                )));
+            }
+        };
+        let title_top = upper_top + if banxin.upper.is_some() { tail_h } else { 0.0 } + 0.4 * ts;
+        column(&banxin.title, title_top, list);
+        if banxin.leaf_number {
+            column(&hanzi_numeral(leaf), lower_bottom + 0.4 * ts, list);
+        }
+    }
+}
+
+fn fishtail(pts: &[(f32, f32)], style: FishtailStyle, color: Color, width: f32) -> Polygon {
+    Polygon {
+        points: pts.iter().map(|&(x, y)| Point { x, y }).collect(),
+        fill: match style {
+            FishtailStyle::Black => Some(color),
+            FishtailStyle::White => None,
+        },
+        stroke: match style {
+            FishtailStyle::Black => None,
+            FishtailStyle::White => Some((color, width)),
+        },
+    }
+}
+
+fn line(list: &mut DisplayList, from: (f32, f32), to: (f32, f32), width: f32, color: Color) {
+    list.items.push(Item::Stroke(Stroke {
+        from: Point {
+            x: from.0,
+            y: from.1,
+        },
+        to: Point { x: to.0, y: to.1 },
+        width,
+        color,
+    }));
+}
+
+/// 四条边：上、左（x 大）、下、右（x 小）。
+fn rect(list: &mut DisplayList, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color) {
+    line(list, (x0, y0), (x1, y0), width, color);
+    line(list, (x1, y0), (x1, y1), width, color);
+    line(list, (x1, y1), (x0, y1), width, color);
+    line(list, (x0, y1), (x0, y0), width, color);
+}
+
+const DIGITS: [char; 10] = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+
+/// 汉字数字，用于叶码、卷次：`1 → 一`、`10 → 十`、`105 → 一百零五`、`10010 → 一万零一十`。
+/// `0 → 零`。适用于一亿以下。
+pub fn hanzi_numeral(n: u32) -> String {
+    if n == 0 {
+        return "零".to_owned();
+    }
+    let mut out = String::new();
+    let (high, low) = (n / 10_000, n % 10_000);
+    if high > 0 {
+        out.push_str(&hanzi_numeral(high));
+        out.push('万');
+        if low > 0 && low < 1000 {
+            out.push('零');
+        }
+    }
+    if low > 0 {
+        section(low, &mut out);
+    }
+    out
+}
+
+/// 一万以内的一节。开头的「一十」省作「十」。
+fn section(n: u32, out: &mut String) {
+    let mut started = false;
+    let mut pending_zero = false;
+    for (base, unit) in [
+        (1000, Some('千')),
+        (100, Some('百')),
+        (10, Some('十')),
+        (1, None),
+    ] {
+        let digit = (n / base % 10) as usize;
+        if digit == 0 {
+            pending_zero |= started;
+            continue;
+        }
+        if pending_zero {
+            out.push('零');
+            pending_zero = false;
+        }
+        if !(digit == 1 && base == 10 && out.is_empty()) {
+            out.push(DIGITS[digit]);
+        }
+        if let Some(unit) = unit {
+            out.push(unit);
+        }
+        started = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EPS: f32 = 1e-3;
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < EPS
+    }
+
+    /// 字号 10、列距 12，每半叶 3 列 × 4 字；线宽取整数好算。
+    fn ruling() -> RulingSpec {
+        RulingSpec {
+            kind: RulingKind::Wusi,
+            frame: FrameStyle::DoubleAll,
+            outer_width: 2.0,
+            inner_width: 1.0,
+            gap: 3.0,
+            line_width: 0.5,
+        }
+    }
+
+    fn half_leaf() -> BookSpec {
+        BookSpec::new(PageSpec::new(3, 4, 10.0).with_column_pitch(12.0))
+            .with_ruling(ruling())
+            .with_padding(2.0)
+    }
+
+    fn spread() -> BookSpec {
+        half_leaf().spread(BanxinSpec::new(16.0, "心經"))
+    }
+
+    #[test]
+    fn hanzi_numerals() {
+        let cases = [
+            (0, "零"),
+            (1, "一"),
+            (9, "九"),
+            (10, "十"),
+            (11, "十一"),
+            (20, "二十"),
+            (21, "二十一"),
+            (100, "一百"),
+            (105, "一百零五"),
+            (110, "一百一十"),
+            (1001, "一千零一"),
+            (1010, "一千零一十"),
+            (10000, "一万"),
+            (10010, "一万零一十"),
+            (23456, "二万三千四百五十六"),
+        ];
+        for (n, want) in cases {
+            assert_eq!(hanzi_numeral(n), want, "{n}");
+        }
+    }
+
+    #[test]
+    fn double_frame_insets_and_page_size() {
+        let b = half_leaf();
+        assert_eq!(b.ruling.insets(), (6.0, 6.0));
+        // 内容 36 × (40 + 2×2)，再加两侧 6
+        assert_eq!(b.content_size(), (36.0, 44.0));
+        assert_eq!(b.page_size(), (48.0, 56.0));
+    }
+
+    #[test]
+    fn double_frame_draws_thick_outer_and_thin_inner_rectangles() {
+        let page = half_leaf().skeleton(1);
+        let frame: Vec<_> = page.strokes().take(8).collect();
+        // 外框中线在 1（=2/2），内框中线在 2+3+0.5 = 5.5
+        assert!(frame[..4].iter().all(|s| s.width == 2.0));
+        assert!(frame[4..].iter().all(|s| s.width == 1.0));
+        assert_eq!(frame[0].from, Point { x: 1.0, y: 1.0 });
+        assert_eq!(frame[0].to, Point { x: 47.0, y: 1.0 });
+        assert_eq!(frame[4].from, Point { x: 5.5, y: 5.5 });
+        assert_eq!(frame[6].from, Point { x: 42.5, y: 50.5 });
+    }
+
+    #[test]
+    fn double_sides_frame_is_single_on_top_and_bottom() {
+        let b = half_leaf().with_ruling(ruling().with_frame(FrameStyle::DoubleSides));
+        assert_eq!(b.ruling.insets(), (6.0, 2.0));
+        let page = b.skeleton(1);
+        // 外框 4 + 左右内线 2 + 界行 2
+        assert_eq!(page.strokes().count(), 8);
+        let inner: Vec<_> = page.strokes().skip(4).take(2).collect();
+        assert!(inner.iter().all(|s| s.from.x == s.to.x && s.width == 1.0));
+    }
+
+    #[test]
+    fn single_and_none_frames() {
+        let single = half_leaf().with_ruling(ruling().with_frame(FrameStyle::Single));
+        assert_eq!(single.ruling.insets(), (2.0, 2.0));
+        assert_eq!(single.skeleton(1).strokes().count(), 4 + 2);
+        let none = half_leaf().with_ruling(ruling().with_frame(FrameStyle::None));
+        assert_eq!(none.ruling.insets(), (0.0, 0.0));
+        assert_eq!(none.skeleton(1).strokes().count(), 2);
+    }
+
+    #[test]
+    fn column_lines_sit_between_columns_and_span_the_frame() {
+        let page = half_leaf().skeleton(1);
+        let lines: Vec<_> = page.strokes().skip(8).collect();
+        assert_eq!(lines.len(), 2, "3 列只有 2 条界行");
+        // 右缘 6，列距 12
+        assert_eq!(lines[0].from, Point { x: 18.0, y: 6.0 });
+        assert_eq!(lines[0].to, Point { x: 18.0, y: 50.0 });
+        assert_eq!(lines[1].from.x, 30.0);
+        assert!(
+            lines
+                .iter()
+                .all(|s| s.width == 0.5 && s.color == Color::Ink)
+        );
+    }
+
+    #[test]
+    fn zhusi_is_vermilion_and_no_ruling_draws_no_column_lines() {
+        let zhusi = half_leaf().with_ruling(ruling().with_kind(RulingKind::Zhusi));
+        assert!(
+            zhusi
+                .skeleton(1)
+                .strokes()
+                .all(|s| s.color == Color::Vermilion)
+        );
+        let bare = half_leaf().with_ruling(ruling().with_kind(RulingKind::None));
+        let page = bare.skeleton(1);
+        assert_eq!(page.strokes().count(), 8, "只剩双边框");
+        assert!(page.strokes().all(|s| s.color == Color::Ink));
+    }
+
+    #[test]
+    fn spread_puts_banxin_between_the_two_halves() {
+        let b = spread();
+        assert_eq!(b.content_size(), (36.0 * 2.0 + 16.0, 44.0));
+        assert_eq!(b.page_size(), (100.0, 56.0));
+        assert_eq!(b.cells_per_page(), 24);
+        // 右半叶第 0 格
+        assert_eq!(b.cell_origin(0), Some(Point { x: 7.0, y: 8.0 }));
+        // 左半叶第 0 格：右缘 6 + 36 + 16 = 58，居中缩进 1
+        assert_eq!(b.cell_origin(12), Some(Point { x: 59.0, y: 8.0 }));
+        assert_eq!(b.cell_origin(24), None);
+        // 版心左右边线在 42 与 58
+        let page = b.skeleton(1);
+        let xs: Vec<f32> = page.strokes().skip(8 + 4).map(|s| s.from.x).collect();
+        assert_eq!(xs, vec![42.0, 58.0]);
+    }
+
+    #[test]
+    fn spread_has_column_lines_in_both_halves() {
+        let page = spread().skeleton(1);
+        // 外框 4 + 内框 4 + 每半叶 2 条界行 ×2 + 版心边线 2
+        assert_eq!(page.strokes().count(), 4 + 4 + 4 + 2);
+    }
+
+    #[test]
+    fn spread_without_banxin_still_separates_the_halves() {
+        let mut b = spread();
+        b.banxin = None;
+        assert_eq!(b.banxin_width(), 0.0);
+        let page = b.skeleton(1);
+        assert_eq!(page.strokes().count(), 4 + 4 + 4 + 1);
+        assert_eq!(page.polygons().count(), 0);
+    }
+
+    #[test]
+    fn half_leaf_never_draws_banxin() {
+        let b = half_leaf();
+        let mut with = b.clone();
+        with.banxin = Some(BanxinSpec::new(16.0, "心經"));
+        assert_eq!(with.page_size(), b.page_size());
+        assert_eq!(with.skeleton(1).polygons().count(), 0);
+        assert_eq!(with.skeleton(1).glyphs().count(), 0);
+    }
+
+    #[test]
+    fn black_fishtails_are_filled_and_point_toward_the_title() {
+        let page = spread().skeleton(1);
+        let tails: Vec<_> = page.polygons().collect();
+        assert_eq!(tails.len(), 2, "双鱼尾");
+        let (upper, lower) = (tails[0], tails[1]);
+        assert_eq!(upper.fill, Some(Color::Ink));
+        assert_eq!(upper.stroke, None);
+        assert_eq!(upper.points.len(), 5);
+        // 跨满版心宽
+        assert!(close(upper.points[0].x, 42.0) && close(upper.points[1].x, 58.0));
+        // 上鱼尾：平边在上，分叉点在中线、比两角高
+        let notch = upper.points[3];
+        assert!(close(notch.x, 50.0));
+        assert!(notch.y > upper.points[0].y && notch.y < upper.points[2].y);
+        // 下鱼尾：平边在下，分叉点比两角低
+        let notch = lower.points[3];
+        assert!(notch.y < lower.points[0].y && notch.y > lower.points[2].y);
+        assert!(lower.points[0].y > upper.points[0].y);
+    }
+
+    #[test]
+    fn white_fishtail_is_outlined_only() {
+        let b = half_leaf()
+            .spread(BanxinSpec::new(16.0, "心經").with_fishtails(Some(FishtailStyle::White), None));
+        let page = b.skeleton(1);
+        let tails: Vec<_> = page.polygons().collect();
+        assert_eq!(tails.len(), 1, "单鱼尾");
+        assert_eq!(tails[0].fill, None);
+        assert_eq!(tails[0].stroke, Some((Color::Ink, 0.5)));
+    }
+
+    #[test]
+    fn banxin_prints_title_then_leaf_number_centered() {
+        // 版心要排得下书名，列得够长：每列 12 字
+        let tall = BookSpec::new(PageSpec::new(3, 12, 10.0).with_column_pitch(12.0))
+            .with_ruling(ruling())
+            .spread(BanxinSpec::new(16.0, "心經"));
+        let page = tall.skeleton(12);
+        assert_eq!(page.text(), "心經十二");
+        let glyphs: Vec<_> = page.glyphs().collect();
+        // 版心字号 0.6×16 = 9.6，居中：42 + (16-9.6)/2 = 45.2
+        assert!(
+            glyphs
+                .iter()
+                .all(|g| close(g.origin.x, 45.2) && close(g.size, 9.6))
+        );
+        // 书名在上鱼尾之下，叶码在下鱼尾之下
+        let tails: Vec<_> = page.polygons().collect();
+        assert!(glyphs[0].origin.y > tails[0].points[2].y);
+        assert!(glyphs[2].origin.y > tails[1].points[0].y);
+        // 书名末字的下缘不压下鱼尾
+        assert!(glyphs[1].origin.y + glyphs[1].size < tails[1].points[2].y);
+    }
+
+    #[test]
+    fn layout_draws_skeleton_before_text() {
+        let pages = spread().layout("天地", PunctMode::Normal);
+        let items = &pages[0].items;
+        let first_text = items
+            .iter()
+            .position(|i| matches!(i, Item::Glyph(g) if g.ch == '天'))
+            .unwrap();
+        assert!(
+            items[..first_text]
+                .iter()
+                .all(|i| !matches!(i, Item::Mark(_)))
+        );
+        assert!(matches!(items[0], Item::Stroke(_)));
+        assert_eq!(pages[0].size, Some((100.0, 56.0)));
+    }
+
+    #[test]
+    fn empty_source_still_gives_one_blank_leaf() {
+        let pages = spread().layout("", PunctMode::Judou);
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].text(), "心經一");
+    }
+
+    /// 正文字（去掉版心书名与叶码）。
+    fn body(page: &DisplayList) -> String {
+        page.glyphs()
+            .filter(|g| g.size == 10.0)
+            .map(|g| g.ch)
+            .collect()
+    }
+
+    #[test]
+    fn text_flows_from_right_half_to_left_half() {
+        let src = "一二三四五六七八九十甲乙丙";
+        let pages = spread().layout(src, PunctMode::None);
+        assert_eq!(pages.len(), 1);
+        let glyphs: Vec<_> = pages[0].glyphs().filter(|g| g.size == 10.0).collect();
+        // 第 12 字（丙）是左半叶第一格
+        assert_eq!(glyphs[12].ch, '丙');
+        assert_eq!(glyphs[12].origin, Point { x: 59.0, y: 8.0 });
+        // 第 11 字（乙）是右半叶最后一格：第 2 列第 3 行
+        assert_eq!(glyphs[11].origin, Point { x: 31.0, y: 38.0 });
+    }
+
+    #[test]
+    fn overflow_opens_a_new_leaf_without_dropping_text() {
+        let src: String = "天地玄黄宇宙洪荒".chars().cycle().take(30).collect();
+        let pages = spread().layout(&src, PunctMode::None);
+        assert_eq!(pages.len(), 2, "24 格一叶，30 字要两叶");
+        let all: String = pages.iter().map(body).collect();
+        assert_eq!(all, src, "跨叶不断字、不丢字");
+        assert_eq!(body(&pages[1]).chars().count(), 6);
+        // 第二叶从右半叶首格开始，叶码为二
+        let first = pages[1].glyphs().find(|g| g.size == 10.0).unwrap();
+        assert_eq!(first.origin, Point { x: 7.0, y: 8.0 });
+        assert!(pages[1].text().starts_with("心經二"));
+        assert!(pages[0].text().starts_with("心經一"));
+    }
+
+    #[test]
+    fn half_leaf_paginates_by_half() {
+        let src: String = "天".repeat(13);
+        let pages = half_leaf().layout(&src, PunctMode::None);
+        assert_eq!(pages.len(), 2);
+        assert_eq!(body(&pages[0]).chars().count(), 12);
+        assert_eq!(body(&pages[1]).chars().count(), 1);
+    }
+
+    #[test]
+    fn exactly_full_page_does_not_open_an_empty_one() {
+        let src: String = "天".repeat(24);
+        assert_eq!(spread().layout(&src, PunctMode::None).len(), 1);
+        // 尾随换列不算内容
+        assert_eq!(
+            spread().layout(&format!("{src}\n"), PunctMode::None).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn judou_mark_follows_its_anchor_onto_the_next_leaf() {
+        // 第 25 字落在第二叶首格，其后的句号也要在第二叶
+        let src = format!("{}末。", "天".repeat(24));
+        let pages = spread().layout(&src, PunctMode::Judou);
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0].marks().count(), 0);
+        let mark = pages[1].marks().next().unwrap();
+        assert!(!mark.filled);
+        // 挂在第二叶首字（原点 7, 8）右下
+        assert!(close(mark.center.x, 9.5) && close(mark.center.y, 15.2));
+    }
+
+    #[test]
+    fn mark_at_end_of_leaf_stays_on_that_leaf() {
+        let src = format!("{}，末", "天".repeat(24));
+        let pages = spread().layout(&src, PunctMode::Judou);
+        assert_eq!(pages[0].marks().count(), 1);
+        assert_eq!(pages[1].marks().count(), 0);
+    }
+
+    #[test]
+    fn newline_breaks_columns_inside_a_leaf() {
+        let pages = spread().layout("題\n天", PunctMode::None);
+        let glyphs: Vec<_> = pages[0].glyphs().filter(|g| g.size == 10.0).collect();
+        // 第二列右缘 6 + 12，居中 +1
+        assert_eq!(glyphs[1].origin, Point { x: 19.0, y: 8.0 });
+    }
+}
