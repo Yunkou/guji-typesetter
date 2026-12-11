@@ -36,7 +36,9 @@ use std::rc::Rc;
 
 use guji_engine::{Color, DisplayList, Item, StampBlend};
 use model::{EscapeStep, Preset, ROTATE_STEP_DEG, SCALE_STEP, STAMP_BOX, Sample, Workspace};
-use nsh_base::{Editor, EditorApi, EditorPosition, EditorSelection, editor, theme};
+use nsh_base::{
+    Editor, EditorApi, EditorDecoration, EditorPosition, EditorSelection, editor, theme,
+};
 use nsh_core::canvas::{CanvasTextBaseline, Composite};
 use nsh_core::element::FontAsset;
 use nsh_core::geometry::{Bounds, bounds, point, size};
@@ -63,12 +65,16 @@ const SOURCE_DEFAULT_RATIO: f32 = 0.34;
 const SOURCE_FALLBACK_PX: f32 = 360.0;
 /// 左右栏之间拖拽热区的宽度（点）；内里只画 1pt 细线。
 const SPLIT_HANDLE_PX: f32 = 7.0;
-/// 案头里纸叶按视口自适应：左右内边距 + 纸框边线共占的宽度（点）。
-const DESK_PAD_X: f32 = 34.0;
-/// 案头里留给纸叶之外的高度（点）：上下内边距、翻叶条、行间距、「展开源码」行。
-const DESK_CHROME_Y: f32 = 150.0;
-/// 源码栏展开时，再给印匣面板与印章检视条留的高度（点），免得它们把纸叶顶出视口。
-const DESK_PANEL_ROOM_Y: f32 = 76.0;
+/// 案头里纸叶按视口自适应：左右各留的边距（点），纸框左右边线另加 [`PAPER_FRAME_BORDER`]。
+const DESK_PAD_X: f32 = 24.0;
+/// 案头里纸叶（连同翻叶条）上下各留的边距（点）。
+const DESK_PAD_Y: f32 = 24.0;
+/// 纸框 1pt 边线，上下 / 左右各一条。
+const PAPER_FRAME_BORDER: f32 = 2.0;
+/// 纸叶与翻叶条之间的间距（点），即 `gap_3`。
+const LEAF_GAP_Y: f32 = 12.0;
+/// 翻叶条高度（点）：箭头 `py_1` 上下各 4pt + 16pt 字号的行高。
+const PAGER_H: f32 = 32.0;
 /// 自适应缩放的上限：只防极端大屏下把纸叶放成一面墙；日常由案头实际宽高决定，不会撞到它。
 const FIT_MAX: f32 = 3.0;
 /// 自适应缩放的下限：窗口再小也不小于它（案头自己滚动）。
@@ -104,20 +110,20 @@ pub fn source_width(chosen: Option<f32>, main_w: f32) -> f32 {
 }
 
 /// 视口自适应：案头（右栏）可用的宽高 → 纸面缩放。
-/// 还没量到案头（`avail_*` 为 0，首帧）就回退到 [`display_scale`] 的默认窗口缩放；
-/// `focus`（收起源码专注预览）上限更大，且不再给印匣面板 / 检视条留位。
-pub fn fit_scale(avail_w: f32, avail_h: f32, paper_w: f32, paper_h: f32, focus: bool) -> f32 {
+/// 纸叶连同下方翻叶条一起算高度，四周只留 [`DESK_PAD_X`] / [`DESK_PAD_Y`] 的边距；
+/// 印匣面板、印章检视条只在真的打开时才占高度（`panels_y`，含它们与相邻内容的间距），
+/// 没打开时不再预留。专注预览的「展开源码」浮在左上角，不占高度。
+/// 还没量到案头（`avail_*` 为 0，首帧）就回退到 [`display_scale`] 的默认窗口缩放。
+pub fn fit_scale(avail_w: f32, avail_h: f32, paper_w: f32, paper_h: f32, panels_y: f32) -> f32 {
     if avail_w <= 0.0 || avail_h <= 0.0 {
         return display_scale(paper_w, paper_h);
     }
-    let room_y = if focus {
-        DESK_CHROME_Y
-    } else {
-        DESK_CHROME_Y + DESK_PANEL_ROOM_Y
-    };
+    let room_x = avail_w - 2.0 * DESK_PAD_X - PAPER_FRAME_BORDER;
+    let room_y =
+        avail_h - 2.0 * DESK_PAD_Y - PAPER_FRAME_BORDER - LEAF_GAP_Y - PAGER_H - panels_y.max(0.0);
     FIT_MAX
-        .min((avail_w - DESK_PAD_X) / paper_w)
-        .min((avail_h - room_y) / paper_h)
+        .min(room_x / paper_w)
+        .min(room_y / paper_h)
         .max(FIT_MIN)
 }
 
@@ -301,6 +307,8 @@ pub fn App() -> impl IntoElement {
         Rich,
     }
     let edit_mode = signal(EditMode::Source);
+    // `set_value` 整篇替换会把装饰随编辑挪走；替换之后加一，让装饰按新文本重新算。
+    let deco_rev = signal(0u32);
     let rich = signal(RichView::from_source(
         &ws.with_untracked(|w| w.source().to_owned()),
     ));
@@ -337,15 +345,39 @@ pub fn App() -> impl IntoElement {
     let (paper_w, paper_h) = ws.with_untracked(|w| w.paper_size());
     // 案头（右栏）量到的可用宽高；首帧还没量到时为 (0, 0)，纸面先按默认窗口缩放
     let desk_size = signal((0.0_f32, 0.0_f32));
+    // 案头里只在打开时才出现的两块（印匣面板、印章检视条）各自量到的高度
+    let tray_h = signal(0.0_f32);
+    let inspector_h = signal(0.0_f32);
     // 纸面缩放随案头视口与「收起源码」而变：渲染里跟踪，事件里读当前值
+    // 打开着的面板占掉的高度（各块高度 + 与纸叶之间的 LEAF_GAP_Y 间距）
+    let panels_rx = move || {
+        let mut y = 0.0;
+        if tray.get() {
+            y += tray_h.get() + LEAF_GAP_Y;
+        }
+        if ws.with(|w| w.selected().is_some()) {
+            y += inspector_h.get() + LEAF_GAP_Y;
+        }
+        y
+    };
+    let panels_now = move || {
+        let mut y = 0.0;
+        if tray.get_untracked() {
+            y += tray_h.get_untracked() + LEAF_GAP_Y;
+        }
+        if ws.with_untracked(|w| w.selected().is_some()) {
+            y += inspector_h.get_untracked() + LEAF_GAP_Y;
+        }
+        y
+    };
     let scale_rx = move || {
         let (w, h) = desk_size.get();
-        fit_scale(w, h, paper_w, paper_h, !source_open.get())
+        fit_scale(w, h, paper_w, paper_h, panels_rx())
     };
     let source_px_now = move || source_width(split_w.get_untracked(), main_w.get_untracked());
     let scale_now = move || {
         let (w, h) = desk_size.get_untracked();
-        fit_scale(w, h, paper_w, paper_h, !source_open.get_untracked())
+        fit_scale(w, h, paper_w, paper_h, panels_now())
     };
     // 左侧源文本编辑器的 API：切样例时换文本，右 → 左时挪光标、滚动、聚焦
     let ed = component_ref::<Editor>();
@@ -369,6 +401,7 @@ pub fn App() -> impl IntoElement {
                     EditMode::Rich => view.display.clone(),
                 };
                 api.set_value(text);
+                deco_rev.update(|n| *n += 1);
                 api.set_selections(vec![EditorSelection::caret(EditorPosition::new(0, 0))]);
                 api.scroll_to_line(0);
             }
@@ -485,6 +518,20 @@ pub fn App() -> impl IntoElement {
                         EditMode::Source => SharedString::from(tenglu_syntax::LANG_SOURCE),
                         EditMode::Rich => SharedString::from(tenglu_syntax::LANG_RICH),
                     })
+                    .decorations(move || {
+                        let rev = deco_rev.get();
+                        let mut out = if edit_mode.get() == EditMode::Rich {
+                            rich.with(|v| v.decorations())
+                        } else {
+                            Vec::<EditorDecoration>::new()
+                        };
+                        // 装饰列表与上次相等时不会重新解析位置；整篇替换后靠这个空装饰让列表变化，
+                        // 促使编辑器按当前文本重新解析。
+                        if rev % 2 == 1 {
+                            out.push(EditorDecoration::default());
+                        }
+                        out
+                    })
                     .line_numbers(move || edit_mode.get() == EditMode::Source)
                     .font_family(SERIF.family)
                     .font_size(Points(14.0))
@@ -510,6 +557,7 @@ pub fn App() -> impl IntoElement {
                                     // 写回失败：恢复投影，避免弄丢标记
                                     if let Some(api) = ed.api::<EditorApi>() {
                                         api.set_value(current.display.clone());
+                                        deco_rev.update(|n| *n += 1);
                                     }
                                 }
                             }
@@ -592,6 +640,7 @@ pub fn App() -> impl IntoElement {
                                                 edit_mode.set(EditMode::Rich);
                                                 if let Some(api) = ed.api::<EditorApi>() {
                                                     api.set_value(view.display);
+                                                    deco_rev.update(|n| *n += 1);
                                                 }
                                             }),
                                         ]),
@@ -613,13 +662,14 @@ pub fn App() -> impl IntoElement {
         );
 
     // ── 右栏：案头阅览台（微暖灰底托纸叶；印匣面板在上，翻叶与印章检视在纸下） ──
+    // 专注预览的「展开源码」浮在案头左上角，不占高度，纸叶仍按整个案头居中、尽量放大
     let expand_row = when(
         move || !source_open.get(),
         move || {
             view()
-                .w_full()
-                .flex_row()
-                .justify_start()
+                .absolute()
+                .top_0()
+                .left_0()
                 .child(ghost("展开源码").on_press(move || source_open.set(true)))
         },
     );
@@ -634,6 +684,14 @@ pub fn App() -> impl IntoElement {
                 .gap_2()
                 .px_3()
                 .py_2()
+                .mt_3()
+                .flex_shrink_0()
+                .on_layout(move |b: &Bounds<Points>| {
+                    let h = b.size.height.0;
+                    if tray_h.with_untracked(|v| (v - h).abs() > 0.5) {
+                        tray_h.set(h);
+                    }
+                })
                 .rounded(px(RADIUS_PANEL))
                 .border_1()
                 .border_color(PAPER_EDGE)
@@ -767,6 +825,7 @@ pub fn App() -> impl IntoElement {
             .on_mouse_up(move |_: &MouseEvent| drag.set(None))
     };
     let paper_frame = view()
+        .flex_shrink_0()
         .border_1()
         .border_color(PAPER_EDGE)
         .shadow_sm()
@@ -775,6 +834,7 @@ pub fn App() -> impl IntoElement {
     let pager = view()
         .flex_row()
         .items_center()
+        .flex_shrink_0()
         .gap_3()
         .child(
             pager_arrow("‹", "上一叶", move || ws.with(|w| w.leaf() == 0))
@@ -804,6 +864,14 @@ pub fn App() -> impl IntoElement {
                 .gap_2()
                 .px_3()
                 .py_2()
+                .mt_3()
+                .flex_shrink_0()
+                .on_layout(move |b: &Bounds<Points>| {
+                    let h = b.size.height.0;
+                    if inspector_h.with_untracked(|v| (v - h).abs() > 0.5) {
+                        inspector_h.set(h);
+                    }
+                })
                 .rounded(px(RADIUS_PANEL))
                 .border_1()
                 .border_color(PAPER_EDGE)
@@ -853,9 +921,9 @@ pub fn App() -> impl IntoElement {
                 .min_h(move || px(desk_size.get().1))
                 .flex_col()
                 .items_center()
-                .gap_3()
-                .px_4()
-                .py_4()
+                .px_6()
+                .py_6()
+                .relative()
                 // 新的一下按下：清掉「刚拖完」标记，之后的 on_press 才是真点空白
                 .on_press_down(move || just_dragged.set(false))
                 .on_press(move || {
@@ -871,19 +939,29 @@ pub fn App() -> impl IntoElement {
                         api.blur();
                     }
                 })
-                .child(expand_row)
                 .child(tray_panel)
-                .child(paper_frame)
-                .child(pager)
-                .child(inspector)
-                // 案头下方的空白：撑满剩余高度，点它 = 点案头空白
+                // 纸叶上下各一块弹性空白，平分剩余高度：纸叶 + 翻叶条在案头里垂直居中；
+                // 放不下时缩到 0，案头照旧可以滚动。点它们 = 点案头空白。
+                .child(view().w_full().flex_1().min_h(px(0.0)))
+                // 纸叶与它下方的翻叶条是一组
+                .child(
+                    view()
+                        .flex_col()
+                        .items_center()
+                        .flex_shrink_0()
+                        .gap_3()
+                        .child(paper_frame)
+                        .child(pager),
+                )
                 .child(
                     view()
                         .w_full()
                         .flex_1()
-                        .min_h(px(16.0))
+                        .min_h(px(0.0))
                         .test_id("desk-blank"),
-                ),
+                )
+                .child(inspector)
+                .child(expand_row),
         );
 
     // ── 快捷键：文本框有焦点时不抢它的键（Esc / Cmd+E 除外，它们编辑器本来不用） ──
@@ -1359,32 +1437,44 @@ mod tests {
         assert_eq!(locate_line(&w), "第 1 叶 · 「觀」 · 第 9 行");
     }
 
+    /// 纸叶之外上下要留的高度：上下边距、纸框边线、纸叶与翻叶条的间距、翻叶条。
+    const LEAF_CHROME_Y: f32 = 2.0 * DESK_PAD_Y + PAPER_FRAME_BORDER + LEAF_GAP_Y + PAGER_H;
+
     #[test]
     fn fit_scale_falls_back_to_the_default_window_before_the_desk_is_measured() {
         let (paper_w, paper_h) = Workspace::sample().paper_size();
         assert_eq!(
-            fit_scale(0.0, 0.0, paper_w, paper_h, false),
+            fit_scale(0.0, 0.0, paper_w, paper_h, 0.0),
             display_scale(paper_w, paper_h)
         );
         assert_eq!(
-            fit_scale(0.0, 600.0, paper_w, paper_h, true),
+            fit_scale(0.0, 600.0, paper_w, paper_h, 40.0),
             display_scale(paper_w, paper_h)
         );
     }
 
     #[test]
-    fn collapsing_the_source_lets_the_paper_grow() {
+    fn fit_scale_fills_the_desk_height_leaving_only_the_leaf_chrome_and_margins() {
         let (paper_w, paper_h) = Workspace::sample().paper_size();
-        // 1100×780 默认窗口：案头约占 2/3 宽，减掉顶底栏约 708 高
-        let open = fit_scale(733.0, 708.0, paper_w, paper_h, false);
-        // 收起源码：案头撑满整个窗口宽
-        let focus = fit_scale(1100.0, 708.0, paper_w, paper_h, true);
-        assert!(open <= FIT_MAX && focus <= FIT_MAX);
-        assert!(focus > open, "focus {focus} should beat open {open}");
-        // 放大后依然放得下
-        assert!(paper_w * focus <= 1100.0 - DESK_PAD_X + 1e-3);
-        assert!(paper_h * focus <= 708.0 - DESK_CHROME_Y + 1e-3);
-        assert!(paper_h * open <= 708.0 - DESK_CHROME_Y - DESK_PANEL_ROOM_Y + 1e-3);
+        // 1200×832 窗口：案头约 785 宽、726 高。纸叶由高度决定，正好填满扣掉翻叶条与上下边距后的高度。
+        let s = fit_scale(785.0, 726.0, paper_w, paper_h, 0.0);
+        assert!((paper_h * s - (726.0 - LEAF_CHROME_Y)).abs() < 1e-3);
+        // 左右仍留有边距，不贴边
+        assert!(paper_w * s + PAPER_FRAME_BORDER <= 785.0 - 2.0 * DESK_PAD_X + 1e-3);
+        // 比旧算法（扣 150 + 76）明显更大
+        let old = (726.0 - 150.0 - 76.0) / paper_h;
+        assert!(s > old * 1.2, "new {s} should clearly beat old {old}");
+    }
+
+    #[test]
+    fn open_panels_take_their_own_height_and_shrink_the_paper() {
+        let (paper_w, paper_h) = Workspace::sample().paper_size();
+        let plain = fit_scale(785.0, 726.0, paper_w, paper_h, 0.0);
+        let panels = 56.0 + LEAF_GAP_Y;
+        let with_panels = fit_scale(785.0, 726.0, paper_w, paper_h, panels);
+        assert!(with_panels < plain);
+        // 面板打开时，纸叶 + 翻叶条 + 面板仍放得进案头
+        assert!(paper_h * with_panels + LEAF_CHROME_Y + panels <= 726.0 + 1e-3);
     }
 
     #[test]
@@ -1398,7 +1488,7 @@ mod tests {
             (1400.0, 1100.0),
             (1800.0, 1300.0),
         ] {
-            let s = fit_scale(w, h, paper_w, paper_h, false);
+            let s = fit_scale(w, h, paper_w, paper_h, 0.0);
             assert!(s > last, "scale {s} at {w}x{h} should beat {last}");
             last = s;
         }
@@ -1407,35 +1497,33 @@ mod tests {
             "a big window must scale past the old 1.0 cap, got {last}"
         );
         // 放得下：宽高都不溢出案头
-        let s = fit_scale(1800.0, 1300.0, paper_w, paper_h, false);
-        assert!(paper_w * s <= 1800.0 - DESK_PAD_X + 1e-3);
-        assert!(paper_h * s <= 1300.0 - DESK_CHROME_Y - DESK_PANEL_ROOM_Y + 1e-3);
+        let s = fit_scale(1800.0, 1300.0, paper_w, paper_h, 0.0);
+        assert!(paper_w * s + PAPER_FRAME_BORDER <= 1800.0 - 2.0 * DESK_PAD_X + 1e-3);
+        assert!(paper_h * s + LEAF_CHROME_Y <= 1300.0 + 1e-3);
         // 缩回来就缩回来
-        assert!(fit_scale(733.0, 708.0, paper_w, paper_h, false) < s);
-        // 专注预览同样不封顶
-        assert!(fit_scale(1800.0, 1300.0, paper_w, paper_h, true) > 1.2);
+        assert!(fit_scale(733.0, 708.0, paper_w, paper_h, 0.0) < s);
     }
 
     #[test]
     fn fit_scale_is_set_by_the_tighter_of_width_and_height() {
         let (paper_w, paper_h) = Workspace::sample().paper_size();
         // 又宽又矮：由高度决定
-        let wide = fit_scale(3000.0, 600.0, paper_w, paper_h, true);
-        assert!((wide - (600.0 - DESK_CHROME_Y) / paper_h).abs() < 1e-4);
+        let wide = fit_scale(3000.0, 600.0, paper_w, paper_h, 0.0);
+        assert!((wide - (600.0 - LEAF_CHROME_Y) / paper_h).abs() < 1e-4);
         // 又窄又高：由宽度决定
-        let tall = fit_scale(600.0, 3000.0, paper_w, paper_h, true);
-        assert!((tall - (600.0 - DESK_PAD_X) / paper_w).abs() < 1e-4);
+        let tall = fit_scale(600.0, 3000.0, paper_w, paper_h, 0.0);
+        assert!((tall - (600.0 - 2.0 * DESK_PAD_X - PAPER_FRAME_BORDER) / paper_w).abs() < 1e-4);
         // 极端大屏也有天花板
-        assert_eq!(fit_scale(1e6, 1e6, paper_w, paper_h, true), FIT_MAX);
+        assert_eq!(fit_scale(1e6, 1e6, paper_w, paper_h, 0.0), FIT_MAX);
     }
 
     #[test]
     fn fit_scale_shrinks_with_the_window_but_never_below_the_floor() {
         let (paper_w, paper_h) = Workspace::sample().paper_size();
-        let big = fit_scale(1600.0, 1000.0, paper_w, paper_h, false);
-        let small = fit_scale(500.0, 500.0, paper_w, paper_h, false);
+        let big = fit_scale(1600.0, 1000.0, paper_w, paper_h, 0.0);
+        let small = fit_scale(500.0, 500.0, paper_w, paper_h, 0.0);
         assert!(small < big);
-        assert_eq!(fit_scale(100.0, 100.0, paper_w, paper_h, false), FIT_MIN);
+        assert_eq!(fit_scale(100.0, 100.0, paper_w, paper_h, 0.0), FIT_MIN);
     }
 
     #[test]

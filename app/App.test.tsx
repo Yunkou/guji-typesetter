@@ -281,14 +281,17 @@ const placeSeal = async (app: any) => {
   await app.waitFor("刻本 · 共 1 叶 · 印 4 方");
 };
 
-test("collapsing the source column lets the paper grow, expanding brings it back", async () => {
+// 纸叶按案头实际宽高适配：默认窗口里纸叶由案头高度决定，收起源码只让案头变宽，纸叶不再变大；
+// 案头变窄、由宽度决定时收起源码才会放大。所以这里只要求不变小。
+test("collapsing the source column never shrinks the paper, expanding brings it back", async () => {
   const app = await launch();
   const open = paperPercent(app);
   expect(open).toBeGreaterThan(40);
   await app.press("收起源码");
-  await app.waitUntil(() => paperPercent(app) > open);
+  await app.waitFor("展开源码");
+  await app.wait(500);
   const focus = paperPercent(app);
-  expect(focus).toBeGreaterThan(open);
+  expect(focus).toBeGreaterThanOrEqual(open);
   await app.press("展开源码");
   await app.waitUntil(() => paperPercent(app) === open);
 });

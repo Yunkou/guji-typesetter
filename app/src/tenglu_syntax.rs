@@ -171,92 +171,24 @@ pub fn highlight_source_line(line: &str) -> LineTokens {
     scan_inline(line, 0)
 }
 
-/// 富文本投影行高亮：把语义残留符（◎〔〕※†⟦⟧→【题】【尾】）轻轻上色。
+/// 富文本投影行高亮：语义色主要由 [`crate::rich_view::RichView::decorations`] 提供；
+/// 这里只补《书名》等仍留在正文里的可读符号。
 pub fn highlight_rich_line(line: &str) -> LineTokens {
     let mut out = Vec::new();
-    if line.starts_with("【题】") || line.starts_with("【尾】") {
-        let end = "【题】".len();
-        out.push((0..end, EditorToken::Keyword));
-        if end < line.len() {
-            out.push((end..line.len(), EditorToken::Title));
-        }
-        return out;
-    }
-    if let Some(rest) = line.strip_prefix('◎') {
-        let end = '◎'.len_utf8();
-        out.push((0..end, EditorToken::Keyword));
-        let mut i = end;
-        if rest.starts_with(' ') {
-            i += 1;
-        }
-        if i < line.len() {
-            out.push((i..line.len(), EditorToken::Title));
-        }
-        return out;
-    }
     let mut i = 0usize;
     while i < line.len() {
         let ch = line[i..].chars().next().unwrap();
         let n = ch.len_utf8();
-        match ch {
-            '〔' => {
-                if let Some(close) = find_char(line, i + n, '〕') {
-                    out.push((i..close + '〕'.len_utf8(), EditorToken::String));
-                    i = close + '〕'.len_utf8();
-                    continue;
-                }
-            }
-            '⟦' => {
-                if let Some(close) = find_char(line, i + n, '⟧') {
-                    paint_revision_display(&mut out, line, i, close + '⟧'.len_utf8());
-                    i = close + '⟧'.len_utf8();
-                    continue;
-                }
-            }
-            '※' | '†' => {
-                out.push((i..i + n, EditorToken::Keyword));
-                let rest = i + n;
-                if rest < line.len() {
-                    out.push((rest..line.len(), EditorToken::Comment));
-                }
-                return out;
-            }
-            '《' => {
-                if let Some(close) = find_char(line, i + n, '》') {
-                    out.push((i..close + '》'.len_utf8(), EditorToken::Built));
-                    i = close + '》'.len_utf8();
-                    continue;
-                }
-            }
-            _ => {}
+        if ch == '《'
+            && let Some(close) = find_char(line, i + n, '》')
+        {
+            out.push((i..close + '》'.len_utf8(), EditorToken::Built));
+            i = close + '》'.len_utf8();
+            continue;
         }
         i += n;
     }
     out
-}
-
-fn paint_revision_display(
-    out: &mut Vec<(Range<usize>, EditorToken)>,
-    line: &str,
-    start: usize,
-    end: usize,
-) {
-    out.push((start..start + '⟦'.len_utf8(), EditorToken::Keyword));
-    let inner = start + '⟦'.len_utf8()..end - '⟧'.len_utf8();
-    if let Some(arrow) = line[inner.clone()].find('→') {
-        let a = inner.start + arrow;
-        if a > inner.start {
-            out.push((inner.start..a, EditorToken::Deletion));
-        }
-        out.push((a..a + '→'.len_utf8(), EditorToken::Keyword));
-        let after = a + '→'.len_utf8();
-        if after < inner.end {
-            out.push((after..inner.end, EditorToken::Number));
-        }
-    } else {
-        out.push((inner, EditorToken::Number));
-    }
-    out.push((end - '⟧'.len_utf8()..end, EditorToken::Keyword));
 }
 
 #[allow(clippy::collapsible_if)]
