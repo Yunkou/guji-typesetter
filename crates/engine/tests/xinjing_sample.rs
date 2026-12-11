@@ -141,3 +141,68 @@ fn annotated_document_shows_base_readings_and_no_overlapping_marks() {
         }
     }
 }
+
+// —— 阶段 3：侧批、眉批、脚注 ——
+
+use guji_engine::{Color, NoteOptions};
+
+/// 侧车 margins_mm 天头 32、地脚 24，字号 7.5mm。
+fn annotated_with_notes() -> LayoutOptions {
+    LayoutOptions::new(PunctMode::Judou)
+        .with_revision(RevisionMode::Annotated)
+        .with_notes(NoteOptions::all().with_rooms(32.0 / 7.5, 24.0 / 7.5))
+        .run_on()
+}
+
+#[test]
+fn every_note_in_the_sample_is_drawn_in_its_own_area() {
+    let book = book();
+    let (_, page_h) = book.page_size();
+    let pages = book.layout_document(&doc(), &annotated_with_notes());
+    let (head_room, foot_room) = (32.0 * 4.0, 24.0 * 4.0);
+    let mut head = String::new();
+    let mut foot = String::new();
+    let mut side = String::new();
+    for page in &pages {
+        for g in page.glyphs() {
+            if g.origin.y < 0.0 {
+                assert_eq!(g.color, Color::Vermilion);
+                assert!(
+                    g.origin.y >= -head_room && g.origin.y + g.size <= 0.0,
+                    "眉批越界"
+                );
+                head.push(g.ch);
+            } else if g.origin.y > page_h {
+                assert_eq!(g.color, Color::Ink);
+                assert!(g.origin.y + g.size <= page_h + foot_room, "脚注出纸");
+                foot.push(g.ch);
+            } else if g.color == Color::Vermilion && (g.size - 13.5).abs() < 1e-3 {
+                side.push(g.ch);
+            }
+        }
+    }
+    assert_eq!(head, "此四句為全經總綱");
+    assert_eq!(foot, "空相謂諸法皆無自性之相");
+    assert!(side.contains("空有不二即此句之意"), "侧批：{side}");
+}
+
+#[test]
+fn notes_switch_off_cleanly() {
+    let opts = LayoutOptions::new(PunctMode::Judou)
+        .with_revision(RevisionMode::Annotated)
+        .run_on();
+    let plain = book().layout_document(&doc(), &opts);
+    let (_, page_h) = book().page_size();
+    for page in &plain {
+        assert!(
+            page.glyphs()
+                .all(|g| g.origin.y >= 0.0 && g.origin.y <= page_h)
+        );
+    }
+    let with = book().layout_document(&doc(), &annotated_with_notes());
+    let count = |pages: &[guji_engine::DisplayList]| -> usize {
+        pages.iter().map(|p| p.glyphs().count()).sum()
+    };
+    // 批注字数：眉 8 + 侧 9 + 脚 11
+    assert_eq!(count(&with) - count(&plain), 28);
+}

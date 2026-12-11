@@ -22,10 +22,12 @@
 //! - **校改**：[`RevisionMode::Clean`] 排改后字（删除不占格）。[`RevisionMode::Annotated`]
 //!   照排底本原字：替换在原字左上加朱点、改字以 0.45em 朱色小字写在原字右侧的界行上；
 //!   删除在原字上加朱色删除线；增补不占格，在字缝的右界行上画朱色补字符号（小三角）并写朱色小字。
-//! - 批注（`Note`）与锚点（`Anchor`）本阶段不画，只把位置记进 [`DocumentLayout`]，供阶段 3/4 使用。
+//! - **批注**（阶段 3）：侧批、眉批、脚注按 [`LayoutOptions::notes`] 开关绘制，规则见 [`crate::notes`]；
+//!   不论画不画，批注锚字的位置都记进 [`DocumentLayout::notes`]。锚点（`Anchor`）只记位置，供阶段 4 的印章使用。
 
 use crate::book::BookSpec;
 use crate::grid::judou_mark;
+use crate::notes::{self, INNER_GAP, MarginNote, NoteChar, NoteOptions, SideNote};
 use crate::punct::{self, Class, PunctMode, PunctShape, classify, punct_shape};
 use crate::source::{Block, Document, Inline, NoteKind};
 use crate::{Color, DisplayList, Glyph, Item, Mark, Point, Polygon, Rect, Stroke};
@@ -59,6 +61,8 @@ pub struct LayoutOptions {
     pub paragraph_breaks: bool,
     /// 落款另起一列后低几格（续列同样缩进）
     pub colophon_indent: u32,
+    /// 侧批 / 眉批 / 脚注画不画、怎么画。默认都不画
+    pub notes: NoteOptions,
 }
 
 impl Default for LayoutOptions {
@@ -68,6 +72,7 @@ impl Default for LayoutOptions {
             revision: RevisionMode::Clean,
             paragraph_breaks: true,
             colophon_indent: 4,
+            notes: NoteOptions::hidden(),
         }
     }
 }
@@ -88,6 +93,12 @@ impl LayoutOptions {
     /// 段落接排，不另起列。
     pub fn run_on(mut self) -> Self {
         self.paragraph_breaks = false;
+        self
+    }
+
+    /// 设置批注的开关与样式。
+    pub fn with_notes(mut self, notes: NoteOptions) -> Self {
+        self.notes = notes;
         self
     }
 
@@ -712,6 +723,51 @@ impl BookSpec {
             prev = Some(kind);
         }
 
+        let note_chars = |text: &str| -> Vec<NoteChar> {
+            tk.smalls(text)
+                .into_iter()
+                .map(|s| (s.ch, s.mark))
+                .collect()
+        };
+        let side = options.notes.side;
+        if side.show {
+            let mut occupied: std::collections::BTreeMap<usize, Vec<(f32, f32)>> =
+                Default::default();
+            for (col, item) in &placer.out {
+                let span = match item {
+                    Item::Glyph(g) if g.origin.x < -EPS => Some((g.origin.y, g.origin.y + g.size)),
+                    Item::Polygon(pg) if pg.points.iter().any(|q| q.x < -EPS) => {
+                        let ys = pg.points.iter().map(|q| q.y);
+                        Some((
+                            ys.clone().fold(f32::MAX, f32::min),
+                            ys.fold(f32::MIN, f32::max),
+                        ))
+                    }
+                    _ => None,
+                };
+                if let Some(span) = span {
+                    occupied.entry(*col).or_default().push(span);
+                }
+            }
+            let sides: Vec<SideNote> = placer
+                .notes
+                .iter()
+                .filter(|(kind, _, _)| *kind == NoteKind::Side)
+                .filter_map(|(_, text, ids)| {
+                    let (col, y) = ids
+                        .clone()
+                        .find_map(|id| placer.glyphs.get(id).copied().flatten())?;
+                    Some(SideNote {
+                        col,
+                        y,
+                        chars: note_chars(text),
+                    })
+                })
+                .collect();
+            let items = notes::place_side(&sides, &mut occupied, &side, tk.gap, cap);
+            placer.out.extend(items);
+        }
+
         let per_page = (self.halves() * self.grid.columns as usize).max(1);
         let last_col = placer.out.iter().map(|(c, _)| *c).max().unwrap_or(0);
         let mut pages: Vec<DisplayList> = (0..last_col / per_page + 1)
@@ -747,7 +803,7 @@ impl BookSpec {
                 }
             })
             .collect();
-        let notes = placer
+        let notes: Vec<NoteSpot> = placer
             .notes
             .iter()
             .map(|(kind, text, ids)| NoteSpot {
@@ -771,10 +827,69 @@ impl BookSpec {
                     .collect(),
             })
             .collect();
+        self.place_margin_notes(&mut pages, &notes, &options.notes, &note_chars);
         DocumentLayout {
             pages,
             anchors,
             notes,
+        }
+    }
+
+    /// 眉批排天头、脚注排地脚，各自防重叠。
+    fn place_margin_notes(
+        &self,
+        pages: &mut [DisplayList],
+        spots: &[NoteSpot],
+        options: &NoteOptions,
+        note_chars: &dyn Fn(&str) -> Vec<NoteChar>,
+    ) {
+        let font = self.grid.font_size;
+        let page_h = self.page_size().1;
+        let half_w = self.grid.block_size().0;
+        let breath = |room: f32| (0.5 * font).max(0.15 * room);
+        let head_room = options.head_room * font;
+        let foot_room = options.foot_room * font;
+        for (kind, style, area) in [
+            (
+                NoteKind::Head,
+                options.head,
+                (-head_room + breath(head_room), -INNER_GAP * font),
+            ),
+            (
+                NoteKind::Foot,
+                options.foot,
+                (
+                    page_h + INNER_GAP * font,
+                    page_h + foot_room - breath(foot_room),
+                ),
+            ),
+        ] {
+            if !style.show {
+                continue;
+            }
+            let list: Vec<MarginNote> = spots
+                .iter()
+                .filter(|spot| spot.kind == kind)
+                .filter_map(|spot| {
+                    let &(page, rect) = spot.targets.first()?;
+                    let half = (1..self.halves())
+                        .rev()
+                        .find(|&h| rect.x >= self.half_right(h) - EPS)
+                        .unwrap_or(0);
+                    let lo = self.half_right(half);
+                    Some(MarginNote {
+                        page,
+                        center: rect.x + rect.width / 2.0,
+                        bounds: (lo, lo + half_w),
+                        chars: note_chars(&spot.text),
+                    })
+                })
+                .collect();
+            for (page, item) in notes::place_margin(&list, area, &style, font) {
+                if let Some(list) = pages.get_mut(page) {
+                    list.items.push(item);
+                }
+            }
         }
     }
 }
@@ -1091,5 +1206,161 @@ mod tests {
         assert_eq!(pages.len(), 2);
         assert!(pages[1].text().contains('二'));
         assert_eq!(pages.iter().map(|p| big(p).len()).sum::<usize>(), 30);
+    }
+
+    // —— 阶段 3：侧批、眉批、脚注 ——
+
+    /// 天头 4em、地脚 3em（字号 10：40、30）。
+    fn with_notes(opts: LayoutOptions) -> LayoutOptions {
+        opts.with_notes(NoteOptions::all().with_rooms(4.0, 3.0))
+    }
+
+    fn colored(page: &DisplayList, color: Color, size: f32) -> Vec<&Glyph> {
+        page.glyphs()
+            .filter(|g| g.color == color && close(g.size, size))
+            .collect()
+    }
+
+    fn chars(glyphs: &[&Glyph]) -> String {
+        glyphs.iter().map(|g| g.ch).collect()
+    }
+
+    fn no_vertical_overlap(glyphs: &[&Glyph]) {
+        for (i, a) in glyphs.iter().enumerate() {
+            for b in &glyphs[i + 1..] {
+                let same_x = (a.origin.x - b.origin.x).abs() < a.size;
+                let apart = a.origin.y + a.size <= b.origin.y + 1e-3
+                    || b.origin.y + b.size <= a.origin.y + 1e-3;
+                assert!(!same_x || apart, "{} 与 {} 重叠", a.ch, b.ch);
+            }
+        }
+    }
+
+    #[test]
+    fn notes_are_not_drawn_unless_switched_on() {
+        let src = "天地{侧:批語}玄{眉:眉語}黃{脚:腳語}";
+        let p = &lay(8, src, normal())[0];
+        assert_eq!(p.text(), "天地玄黃");
+        let only_head = normal().with_notes(NoteOptions::all().show(false, true, false));
+        let p = &lay(8, src, only_head)[0];
+        assert_eq!(p.text(), "天地玄黃眉語");
+    }
+
+    #[test]
+    fn side_note_sits_on_the_right_ruling_from_the_anchor_top() {
+        // 宙 在第 1 列第 1 格（顶边 y = 18）；该列右界行 x = 6 + 12 = 18
+        let p = &lay(4, "天地玄黃宇宙{侧:批語}", with_notes(normal()))[0];
+        let side = colored(p, Color::Vermilion, 4.5);
+        assert_eq!(chars(&side), "批語");
+        assert!(close(side[0].origin.y, 18.0) && close(side[1].origin.y, 22.5));
+        for g in &side {
+            assert!(close(g.origin.x + g.size / 2.0, 18.0), "{}", g.origin.x);
+        }
+    }
+
+    #[test]
+    fn side_note_steps_below_the_revision_side_text() {
+        let opts = with_notes(annotated());
+        let p = &lay(8, "天[帝>諦]{侧:批語}地", opts)[0];
+        let gutter = colored(p, Color::Vermilion, 4.5);
+        assert_eq!(chars(&gutter), "諦批語");
+        let rev = find(p, '諦');
+        let first = find(p, '批');
+        assert!(first.origin.y >= rev.origin.y + rev.size, "侧批应让开改字");
+        no_vertical_overlap(&gutter);
+    }
+
+    #[test]
+    fn side_notes_in_one_column_never_overlap() {
+        let p = &lay(8, "天{侧:一二三}地{侧:四五}玄", with_notes(normal()))[0];
+        let side = colored(p, Color::Vermilion, 4.5);
+        assert_eq!(chars(&side).chars().count(), 5);
+        no_vertical_overlap(&side);
+    }
+
+    #[test]
+    fn side_note_near_the_foot_moves_up_and_long_ones_flow_on() {
+        // 黃 在第 0 列末格：三字侧批上提到列底刚好放下
+        let p = &lay(4, "天地玄黃{侧:一二三}", with_notes(normal()))[0];
+        let side = colored(p, Color::Vermilion, 4.5);
+        let bottom = side.iter().map(|g| g.origin.y + g.size).fold(0.0, f32::max);
+        assert!(close(bottom, 48.0), "{bottom}");
+        // 12 字放不下一列（4em / 0.45em = 8 字）：余下 4 字顺延到下一列右界行
+        let src = "天{侧:一二三四五六七八九十甲乙}";
+        let p = &lay(4, src, with_notes(normal()))[0];
+        let side = colored(p, Color::Vermilion, 4.5);
+        assert_eq!(chars(&side), "一二三四五六七八九十甲乙");
+        assert!(
+            side.iter()
+                .all(|g| g.origin.y >= 8.0 && g.origin.y + g.size <= 48.0 + 1e-3)
+        );
+        assert!(close(find(p, '九').origin.x + 2.25, 18.0));
+    }
+
+    #[test]
+    fn head_note_stays_in_the_top_margin_in_short_columns() {
+        let p = &lay(8, "天{眉:一二三四五六七}", with_notes(normal()))[0];
+        let head = colored(p, Color::Vermilion, 5.0);
+        assert_eq!(chars(&head), "一二三四五六七");
+        for g in &head {
+            // 不出纸边（-40）、不压版框（0），留呼吸
+            assert!(g.origin.y >= -40.0 + 4.0 && g.origin.y + g.size <= -4.0 + 1e-3);
+        }
+        // 7 字 → 两列 4 + 3，首列对齐锚字列中线（12），列距 1.3 × 5
+        let xs: Vec<f32> = ["一", "五"]
+            .iter()
+            .map(|c| find(p, c.chars().next().unwrap()).origin.x)
+            .collect();
+        assert!(
+            close(xs[0], 12.0 - 2.5) && close(xs[1], 9.5 + 6.5),
+            "{xs:?}"
+        );
+        assert!(close(find(p, '五').origin.y, find(p, '一').origin.y));
+    }
+
+    #[test]
+    fn head_notes_on_one_half_dodge_left_and_stay_inside_it() {
+        let p = &lay(8, "天{眉:一二三四五六}地{眉:甲乙丙}", with_notes(normal()))[0];
+        let first_left = "一二三四五六"
+            .chars()
+            .map(|c| find(p, c).origin.x + 5.0)
+            .fold(0.0, f32::max);
+        let second_right = "甲乙丙"
+            .chars()
+            .map(|c| find(p, c).origin.x)
+            .fold(f32::MAX, f32::min);
+        assert!(second_right >= first_left, "{second_right} < {first_left}");
+        // 锚在半叶最左一列：整条向右收回，不出半叶左缘（6 + 36 = 42）
+        let src = "天天天天天天天天天天天天天天天天天{眉:一二三四五六七八九十甲乙丙丁}";
+        let p = &lay(8, src, with_notes(normal()))[0];
+        let head = colored(p, Color::Vermilion, 5.0);
+        assert_eq!(head.len(), 14);
+        assert!(
+            head.iter()
+                .all(|g| g.origin.x >= 6.0 - 1e-3 && g.origin.x + g.size <= 42.0 + 1e-3)
+        );
+    }
+
+    #[test]
+    fn foot_note_stays_in_the_bottom_margin_in_ink() {
+        // 页高 80 + 2×2 + 2×6 = 96，地脚 30
+        let p = &lay(8, "天地{脚:空相謂諸法皆無自性之相}", with_notes(normal()))[0];
+        let foot: Vec<&Glyph> = p.glyphs().filter(|g| g.origin.y > 96.0).collect();
+        assert_eq!(chars(&foot), "空相謂諸法皆無自性之相");
+        for g in &foot {
+            assert_eq!(g.color, Color::Ink);
+            assert!(close(g.size, 6.0));
+            assert!(g.origin.y >= 96.0 + 4.0 - 1e-3 && g.origin.y + g.size <= 96.0 + 30.0);
+        }
+    }
+
+    #[test]
+    fn notes_in_judou_mode_turn_punctuation_into_small_marks() {
+        let opts = with_notes(LayoutOptions::new(PunctMode::Judou));
+        let p = &lay(8, "天{眉:一二，三。}", opts)[0];
+        let head = colored(p, Color::Vermilion, 5.0);
+        assert_eq!(chars(&head), "一二三");
+        let small_marks = p.marks().filter(|m| m.center.y < 0.0).count();
+        assert_eq!(small_marks, 2);
     }
 }

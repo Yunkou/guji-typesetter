@@ -154,10 +154,26 @@ JSON，UTF-8，顶层 `"tenglu": 1` 为契约版本。未知字段必须忽略�
 引擎只产出 `DisplayList`。整叶排版 `BookSpec::layout(text, mode) -> Vec<DisplayList>` 每页一份，
 原点在**版框外缘右上角**（与 `overlays` 的 `"origin": "frame"` 一致），`DisplayList::size` 是含版框的页面尺寸；
 天头、地脚、左右留白（`margins_mm`）由渲染器加在外面。正文里的 `\n` 是强制换列（排版层用，不是源文本语法）。
-**直接排文档**（阶段 2）：`BookSpec::layout_document(&doc, &LayoutOptions { punct, revision, paragraph_breaks, colophon_indent })`
-返回每页显示列表；`place_document` 另外返回 `{锚:名}` 的落点与批注锚字的字格（批注阶段 3 才画）。块的排法：
+**直接排文档**（阶段 2）：`BookSpec::layout_document(&doc, &LayoutOptions { punct, revision, paragraph_breaks, colophon_indent, notes })`
+返回每页显示列表；`place_document` 另外返回 `{锚:名}` 的落点与批注锚字的字格。块的排法：
 卷首题另起一列从顶格排；只含夹注的段落是署名行，紧跟卷首题且放得下时与题同列、底端对齐；
 正文段落默认每段另起一列（`run_on()` 接排）；落款另起一列低 `colophon_indent`（默认 4）格，续列同样缩进。
 行内规则（句读去重、避头尾、标点挤压、双行夹注均分与跨列续排、校改两种呈现）写在 `crates/engine/src/layout.rs` 模块文档里，由同文件单测钉住。
+
+**批注**（阶段 3）：`LayoutOptions::with_notes(NoteOptions)` 控制侧批、眉批、脚注画不画（默认都不画，
+与阶段 2 的输出一致）；对应侧车预设的 `show.side / show.head / show.foot` 与 `annotations.{side,head,foot}`。
+天头、地脚高度由调用方以正文 em 交给引擎：`NoteOptions::all().with_rooms(margins_mm.top / font_size_mm, margins_mm.bottom / font_size_mm)`。
+规则写在 `crates/engine/src/notes.rs` 模块文档里，由同文件与 `layout.rs` 的单测钉住：
+
+| 类别 | 位置 | 字号 / 颜色 | 排法 |
+| --- | --- | --- | --- |
+| 侧批 `{侧:…}` | 锚字所在列的**右界行**上（与校改旁注同一列缝，字心压线） | 0.45em，朱 `Vermilion` | 从首个锚字顶边起竖排；遇校改旁注、补字符号、前一条侧批则下移（留 0.1em 缝）；锚字以下放不下就上提到列底；整列放不下则填满后顺延到下一列右界行，不丢字 |
+| 眉批 `{眉:…}` | 天头：y ∈ `[-head_room + 呼吸, -0.4em]`（y 为负，在版框外缘之上） | 0.5em，朱 `Vermilion` | 右起左行分短列，每列至多 5 字并按天头可用高度自适应、各列均分、顶端齐平；首列对齐首个锚字所在列中线，同半叶后一条向左让开，超出半叶左缘则向右收回，不跨版心 |
+| 脚注 `{脚:…}` | 地脚：y ∈ `[页高 + 0.4em, 页高 + foot_room - 呼吸]` | 0.6em，墨 `Ink`（侧车 `annotations.foot.color`） | 同眉批，上下镜像 |
+
+呼吸留白：离版框 0.4em，离纸边 `max(0.5em, 天头/地脚高 × 15%)`。短列列距为批注字号的 1.3 倍。
+句读模式下批注里的标点同样变成小号圈点；现代标点模式下保留竖排标点，且结束类标点不落短列列首（能挂则挂在上一列末，否则连同前一字推到新列）。
+《心经》样例天头 32mm ≈ 4.27em、地脚 24mm = 3.2em，眉批每列 4 字两列、脚注每列 3 字，排布从容，故侧车留白不改。
+预览里批校本（`xinjing-leaf-*`）画全部批注；现代本（`xinjing-modern-leaf-*`）按 `presets.modern.show` 只留脚注。
 
 显示列表里的颜色是语义色 `Color::{Ink, Vermilion, Muted}`，色值由渲染器决定。阶段 4 会给它加 `Item::Stamp`；侧车只提供参数，不承载排版结果。

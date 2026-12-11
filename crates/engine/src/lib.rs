@@ -6,6 +6,7 @@ pub mod book;
 pub mod display_list;
 pub mod grid;
 pub mod layout;
+pub mod notes;
 pub mod punct;
 pub mod source;
 
@@ -16,5 +17,6 @@ pub use book::{
 pub use display_list::{Color, DisplayList, Glyph, Item, Mark, Point, Polygon, Rect, Stroke};
 pub use grid::{PageSpec, VerticalGrid};
 pub use layout::{AnchorSpot, DocumentLayout, LayoutOptions, NoteSpot, RevisionMode};
+pub use notes::{NoteOptions, NoteStyle};
 pub use punct::{Class, PunctMode, PunctShape};
 pub use source::{Block, Document, Inline, NoteKind, ParseError, RevisionView, parse};

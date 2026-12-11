@@ -181,3 +181,99 @@ fn modern_document_never_starts_a_column_with_closing_punctuation() {
         .sum();
     assert!(n > 300, "{n}");
 }
+
+// —— 阶段 3：侧批、眉批、脚注 ——
+
+use guji_engine::NoteOptions;
+
+fn noted_svgs(options: LayoutOptions) -> Vec<String> {
+    let notes = NoteOptions::all().with_rooms(32.0 / 7.5, 24.0 / 7.5);
+    let pages = book().layout_document(&doc(), &options.with_notes(notes));
+    render_pages(
+        &pages,
+        &SvgOptions::new(0.0, 0.0).with_margins(Margins {
+            top: 32.0 * 4.0,
+            bottom: 24.0 * 4.0,
+            left: 56.0,
+            right: 56.0,
+        }),
+    )
+}
+
+fn texts(svg: &str) -> Vec<(f32, f32, f32, char)> {
+    svg.lines()
+        .filter(|l| l.trim_start().starts_with("<text "))
+        .map(|l| {
+            let attr = |name: &str| -> f32 {
+                let start = l.find(&format!(r#" {name}=""#)).unwrap() + name.len() + 3;
+                l[start..].split('"').next().unwrap().parse().unwrap()
+            };
+            let ch = l.rsplit("</text>").nth(1).unwrap().chars().last().unwrap();
+            (attr("x"), attr("y"), attr("font-size"), ch)
+        })
+        .collect()
+}
+
+#[test]
+fn annotated_svg_draws_side_head_and_foot_notes_on_the_paper() {
+    let options = LayoutOptions::new(PunctMode::Judou)
+        .with_revision(RevisionMode::Annotated)
+        .run_on();
+    let svgs = noted_svgs(options);
+    let all = svgs.concat();
+    // 眉批 0.5em = 15 朱色，侧批 0.45em = 13.5 朱色，脚注 0.6em = 18 墨色
+    for ch in "此四句為全經總綱".chars() {
+        assert!(
+            all.contains(&format!(r##"font-size="15" fill="#c0392b">{ch}</text>"##)),
+            "眉批缺 {ch}"
+        );
+    }
+    for ch in "空有不二即此句之意".chars() {
+        assert!(
+            all.contains(&format!(r##"font-size="13.5" fill="#c0392b">{ch}</text>"##)),
+            "侧批缺 {ch}"
+        );
+    }
+    for ch in "空相謂諸法皆無自性之相".chars() {
+        assert!(
+            all.contains(&format!(r#"font-size="18">{ch}</text>"#)),
+            "脚注缺 {ch}"
+        );
+    }
+    for svg in &svgs {
+        let height: f32 = svg
+            .split(r#"height=""#)
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        for (_, y, size, ch) in texts(svg) {
+            assert!(y - size >= 0.0 && y <= height, "{ch} 出了纸边：{y}");
+        }
+    }
+}
+
+#[test]
+fn modern_svg_keeps_only_the_footnote() {
+    let notes_off = NoteOptions::all()
+        .with_rooms(32.0 / 7.5, 24.0 / 7.5)
+        .show(false, false, true);
+    let pages = book().layout_document(
+        &doc(),
+        &LayoutOptions::new(PunctMode::Normal)
+            .with_notes(notes_off)
+            .run_on(),
+    );
+    let all = render_pages(
+        &pages,
+        &SvgOptions::new(0.0, 0.0).with_margins(Margins::uniform(128.0)),
+    )
+    .concat();
+    assert!(!all.contains(r#"font-size="15""#), "现代本不画眉批");
+    assert!(!all.contains(">此</text>"));
+    assert!(
+        all.contains(r#"font-size="18">謂</text>"#),
+        "现代本保留脚注"
+    );
+}
