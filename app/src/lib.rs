@@ -32,6 +32,7 @@ mod document;
 mod edit_marks;
 mod icons;
 pub mod model;
+mod recent;
 mod rich_view;
 mod tenglu_syntax;
 
@@ -172,10 +173,7 @@ const DESK: AdaptiveColor = AdaptiveColor::rgb(0xe9e4d9, 0x1c1a17);
 const TRACK: AdaptiveColor = AdaptiveColor::rgb(0xefebe3, 0x2a2723);
 const PILL: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x45403a);
 const PAPER_EDGE: AdaptiveColor = AdaptiveColor::rgb(0xd3ccbe, 0x3b3731);
-const VERMILION_FILL: AdaptiveColor = AdaptiveColor::rgb(VERMILION, 0xd0493a);
 /// 主按钮悬停 / 按下：朱色一层比一层沉。
-const VERMILION_HOVER: AdaptiveColor = AdaptiveColor::rgb(0xa93226, 0xe0594a);
-const VERMILION_PRESS: AdaptiveColor = AdaptiveColor::rgb(0x922b21, 0xb53d2f);
 /// 次级控件悬停 / 按下：比分段槽再深一点的暖灰。
 const SOFT_HOVER: AdaptiveColor = AdaptiveColor::rgb(0xe6e1d6, 0x35312c);
 /// 圆角韵律：小件（芯片 / 翻叶箭头）4，分段格 5，面板 / 主按钮 6，分段槽 7。
@@ -226,7 +224,6 @@ fn chip_icon(label: String, icon: Option<(ImageAsset, AdaptiveColor)>, on: bool)
 }
 
 /// 无框的轻量按钮：悬在条上的次要操作（完成 / 取消选中 / 收起源码）。
-#[allow(dead_code)]
 fn ghost(label: &str) -> View {
     ghost_icon(label, None)
 }
@@ -254,11 +251,6 @@ fn ghost_icon(label: &str, icon: Option<(ImageAsset, AdaptiveColor)>) -> View {
 }
 
 /// 分段控件的一格：选中是柔和实心底 + 正色字，其余只是淡字。
-#[allow(dead_code)]
-fn segment_item(label: &str, on: impl Fn() -> bool + Copy + 'static) -> View {
-    segment_item_icon(label, None, on)
-}
-
 fn segment_item_icon(
     label: &str,
     icon: Option<ImageAsset>,
@@ -328,37 +320,6 @@ fn pager_arrow(name: &str, icon: ImageAsset, faded: impl Fn() -> bool + 'static)
             14.0,
             AdaptiveColor::rgb(INK, 0xe8e2d8),
         ))
-}
-
-/// 工具栏上的一枚：图标 + 短中文，悬停有说明。
-fn tool_btn(label: &str, tip: &str, icon: ImageAsset) -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .px_2()
-        .py_1()
-        .rounded(px(RADIUS_CHIP))
-        .cursor_pointer()
-        .hover(|s| s.bg(TRACK))
-        .active(|s| s.bg(SOFT_HOVER))
-        .label(format!("{label}：{tip}"))
-        .tooltip(
-            text(format!("{label} · {tip}"))
-                .text_size(px(TEXT_META))
-                .font_family(SERIF.family),
-        )
-        .child(icons::ui_icon(
-            icon,
-            12.0,
-            AdaptiveColor::rgb(INK, 0xe8e2d8),
-        ))
-        .child(
-            text(label.to_owned())
-                .text_size(px(TEXT_META))
-                .font_family(SERIF.family)
-                .text_color(move || theme().muted_foreground),
-        )
 }
 
 /// 编辑工具栏上的一枚：只有图标，名字与说明放在无障碍标签和悬停提示里。
@@ -457,6 +418,7 @@ pub fn App() -> impl IntoElement {
     let deco_rev = signal(0u32);
     // 查找栏：点「查找」或 ⌘F 打开；有选区时用选区作查询。输入框里可直接打查询词。
     let find_query = signal(String::new());
+    let replace_query = signal(String::new());
     let find_open = signal(false);
     let help_open = signal(false);
     let find_input = element_ref();
@@ -469,6 +431,8 @@ pub fn App() -> impl IntoElement {
     let status = signal(String::new());
     // 印匣面板是否展开；源文本栏是否展开
     let tray = signal(false);
+    let layout_open = signal(false);
+    let recent_open = signal(false);
     let source_open = signal(true);
     // 主行（左栏 + 分隔条 + 案头）量到的总宽；用户拖定的源文本栏宽（None = 默认比例）；
     // 拖动中：按下时的 (指针 x, 栏宽)；刚拖完（吞掉随后落在案头上的那一下）。
@@ -737,6 +701,11 @@ pub fn App() -> impl IntoElement {
         })
     }));
 
+    let layout_toggle =
+        tool_icon_btn("版式", "列数、留白与栏线", icons::PRESET_BLOCK).on_press(move || {
+            layout_open.set(!layout_open.get_untracked());
+        });
+
     let tray_toggle = view()
         .flex_row()
         .items_center()
@@ -789,77 +758,19 @@ pub fn App() -> impl IntoElement {
         let result = ws.with_untracked(|w| w.export_pdfs(&dir));
         status.set(export_note(&result, &dir));
     };
-    let export = view()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .px_4()
-        .py_1()
-        .rounded(px(RADIUS_PANEL))
-        .cursor_pointer()
-        .bg(VERMILION_FILL)
-        .hover(|s| s.bg(VERMILION_HOVER))
-        .active(|s| s.bg(VERMILION_PRESS))
-        .label("导出 SVG")
-        .tooltip(
-            text("导出 SVG · 每个预设每叶一份")
-                .text_size(px(TEXT_META))
-                .font_family(SERIF.family),
-        )
-        .child(icons::ui_icon(
-            icons::EXPORT,
-            13.0,
-            AdaptiveColor::rgb(0xffffff, 0xffffff),
-        ))
-        .child(
-            text("导出 SVG")
-                .text_size(px(TEXT_UI))
-                .font_family(SERIF.family)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(0xffffff)),
-        )
-        .on_press(export_now);
-    let export_pdf = view()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .px_3()
-        .py_1()
-        .rounded(px(RADIUS_PANEL))
-        .cursor_pointer()
-        .border_1()
-        .border_color(VERMILION_FILL)
-        .hover(|s| s.bg(SOFT_HOVER))
-        .active(|s| s.bg(TRACK))
-        .label("导出 PDF")
-        .tooltip(
-            text("导出 PDF · 每个预设一份多页")
-                .text_size(px(TEXT_META))
-                .font_family(SERIF.family),
-        )
-        .child(icons::ui_icon(
-            icons::EXPORT_PDF,
-            13.0,
-            AdaptiveColor::rgb(VERMILION, VERMILION),
-        ))
-        .child(
-            text("导出 PDF")
-                .text_size(px(TEXT_UI))
-                .font_family(SERIF.family)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(VERMILION)),
-        )
-        .on_press(export_pdf_now);
+    let export = tool_icon_btn("导出 SVG", "每个预设每叶一份", icons::EXPORT).on_press(export_now);
+    let export_pdf =
+        tool_icon_btn("导出 PDF", "每个预设一份多页", icons::EXPORT_PDF).on_press(export_pdf_now);
 
     let help_btn = tool_icon_btn("快捷键", "列出已接线的快捷键", icons::HELP)
         .on_press(move || help_open.set(!help_open.get_untracked()));
 
     let header = view()
         .flex_row()
-        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap_4()
+        .gap_2()
+        .flex_shrink_0()
         .px_4()
         .py_2()
         .bg(move || theme().background)
@@ -869,7 +780,8 @@ pub fn App() -> impl IntoElement {
             view()
                 .flex_row()
                 .items_center()
-                .gap_3()
+                .gap_2()
+                .flex_shrink_0()
                 .child(
                     view()
                         .flex_row()
@@ -899,24 +811,33 @@ pub fn App() -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_1()
-                        .child(tool_btn("新建", "空白文稿", icons::FILE_NEW).on_press({
-                            let f = do_new.clone();
-                            move || f()
-                        }))
                         .child(
-                            tool_btn("打开", "打开源文本或侧车", icons::FILE_OPEN).on_press({
+                            tool_icon_btn("新建", "空白文稿", icons::FILE_NEW).on_press({
+                                let f = do_new.clone();
+                                move || f()
+                            }),
+                        )
+                        .child(
+                            tool_icon_btn("打开", "打开源文本或侧车", icons::FILE_OPEN).on_press({
                                 let f = do_open.clone();
                                 move || f()
                             }),
                         )
                         .child(
-                            tool_btn("保存", "保存到当前文件", icons::FILE_SAVE).on_press({
+                            tool_icon_btn("最近", "最近打开的文稿", icons::FILE_OPEN).on_press(
+                                move || {
+                                    recent_open.set(!recent_open.get_untracked());
+                                },
+                            ),
+                        )
+                        .child(
+                            tool_icon_btn("保存", "保存到当前文件", icons::FILE_SAVE).on_press({
                                 let f = do_save.clone();
                                 move || f()
                             }),
                         )
                         .child(
-                            tool_btn("另存", "另存为新文件", icons::FILE_SAVE_AS).on_press({
+                            tool_icon_btn("另存", "另存为新文件", icons::FILE_SAVE_AS).on_press({
                                 let f = do_save_as.clone();
                                 move || f()
                             }),
@@ -931,6 +852,7 @@ pub fn App() -> impl IntoElement {
                 .items_center()
                 .gap_2()
                 .flex_shrink_0()
+                .child(layout_toggle)
                 .child(tray_toggle)
                 .child(export)
                 .child(export_pdf)
@@ -961,9 +883,34 @@ pub fn App() -> impl IntoElement {
             api.run(EditorCommand::FindPrevious);
         }
     };
+    let replace_one = move || {
+        if find_query.with_untracked(|q| q.is_empty()) {
+            return;
+        }
+        if let Some(api) = ed.api::<EditorApi>() {
+            let text = replace_query.get_untracked();
+            api.replace(text);
+            deco_rev.update(|n| *n += 1);
+        }
+    };
+    let replace_all_now = move || {
+        if find_query.with_untracked(|q| q.is_empty()) {
+            return;
+        }
+        if let Some(api) = ed.api::<EditorApi>() {
+            let text = replace_query.get_untracked();
+            let result = api.replace_all(text);
+            deco_rev.update(|n| *n += 1);
+            if result.count > 0 {
+                status.set(format!("已替换 {} 处", result.count));
+            }
+        }
+    };
+
     let close_find = move || {
         find_open.set(false);
         find_query.set(String::new());
+        replace_query.set(String::new());
         if let Some(api) = ed.api::<EditorApi>() {
             api.focus();
         }
@@ -1398,6 +1345,31 @@ pub fn App() -> impl IntoElement {
                                 .flex_shrink_0(),
                             )
                             .child(
+                                input()
+                                    .test_id("replace-input")
+                                    .w(px(100.0))
+                                    .h(px(24.0))
+                                    .px_2()
+                                    .rounded(px(RADIUS_CHIP))
+                                    .border_1()
+                                    .border_color(move || theme().border)
+                                    .text_size(px(TEXT_UI))
+                                    .font_family(SERIF.family)
+                                    .placeholder("替换为")
+                                    .label("替换内容")
+                                    .value(move || replace_query.get())
+                                    .on_change(move |q: &str| replace_query.set(q.to_owned()))
+                                    .on_submit(move |_: &str| replace_one()),
+                            )
+                            .child(
+                                tool_icon_btn("替换", "替换当前一处", icons::REVISION)
+                                    .on_press(replace_one),
+                            )
+                            .child(
+                                tool_icon_btn("全部替换", "替换全部", icons::DONE)
+                                    .on_press(replace_all_now),
+                            )
+                            .child(
                                 tool_icon_btn("上一处", "查找上一处", icons::LEAF_PREV)
                                     .on_press(find_prev),
                             )
@@ -1491,9 +1463,423 @@ pub fn App() -> impl IntoElement {
                 )
         },
     );
+    let layout_panel = when(
+        move || layout_open.get(),
+        move || {
+            let step_cols = move |delta: i32| {
+                ws.update(|w| {
+                    w.update_page_layout(|p| {
+                        let cur = p.columns.unwrap_or(9) as i32;
+                        p.columns = Some(cur.saturating_add(delta).clamp(2, 24) as u32);
+                    })
+                });
+            };
+            let step_rows = move |delta: i32| {
+                ws.update(|w| {
+                    w.update_page_layout(|p| {
+                        let cur = p.chars_per_column.unwrap_or(20) as i32;
+                        p.chars_per_column = Some(cur.saturating_add(delta).clamp(4, 40) as u32);
+                    })
+                });
+            };
+            let step_col_pitch = move |delta: f32| {
+                ws.update(|w| {
+                    w.update_page_layout(|p| {
+                        let cur = p.column_pitch_em.unwrap_or(1.55);
+                        p.column_pitch_em = Some((cur + delta).clamp(1.0, 2.5));
+                    })
+                });
+            };
+            let step_row_pitch = move |delta: f32| {
+                ws.update(|w| {
+                    w.update_page_layout(|p| {
+                        let cur = p.row_pitch_em.unwrap_or(1.1);
+                        p.row_pitch_em = Some((cur + delta).clamp(0.8, 2.0));
+                    })
+                });
+            };
+            view()
+                .flex_col()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .mt_3()
+                .flex_shrink_0()
+                .rounded(px(RADIUS_PANEL))
+                .border_1()
+                .border_color(PAPER_EDGE)
+                .bg(move || theme().background)
+                .test_id("layout-panel")
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text("版式")
+                                .text_size(px(TEXT_UI))
+                                .font_family(SERIF.family)
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            ghost_icon(
+                                "完成",
+                                Some((icons::DONE, AdaptiveColor::rgb(INK, 0xe8e2d8))),
+                            )
+                            .on_press(move || layout_open.set(false)),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text("列数")
+                                .text_size(px(TEXT_META))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(chip("-".into(), false).on_press(move || step_cols(-1)))
+                        .child(
+                            text(move || format!("{}", ws.with(|w| w.book().grid.columns)))
+                                .text_size(px(TEXT_UI))
+                                .font_family(SERIF.family)
+                                .test_id("layout-columns"),
+                        )
+                        .child(chip("+".into(), false).on_press(move || step_cols(1)))
+                        .child(
+                            text("每列字")
+                                .text_size(px(TEXT_META))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(chip("-".into(), false).on_press(move || step_rows(-1)))
+                        .child(
+                            text(move || {
+                                format!("{}", ws.with(|w| w.book().grid.chars_per_column))
+                            })
+                            .text_size(px(TEXT_UI))
+                            .test_id("layout-rows"),
+                        )
+                        .child(chip("+".into(), false).on_press(move || step_rows(1)))
+                        .child(
+                            text("列距")
+                                .text_size(px(TEXT_META))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(chip("-".into(), false).on_press(move || step_col_pitch(-0.05)))
+                        .child(
+                            text(move || {
+                                format!(
+                                    "{:.2}",
+                                    ws.with(|w| {
+                                        let b = w.book();
+                                        b.grid.column_pitch / b.grid.font_size
+                                    })
+                                )
+                            })
+                            .text_size(px(TEXT_UI)),
+                        )
+                        .child(chip("+".into(), false).on_press(move || step_col_pitch(0.05)))
+                        .child(
+                            text("行距")
+                                .text_size(px(TEXT_META))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(chip("-".into(), false).on_press(move || step_row_pitch(-0.05)))
+                        .child(
+                            text(move || {
+                                format!(
+                                    "{:.2}",
+                                    ws.with(|w| {
+                                        let b = w.book();
+                                        b.grid.row_pitch / b.grid.font_size
+                                    })
+                                )
+                            })
+                            .text_size(px(TEXT_UI)),
+                        )
+                        .child(chip("+".into(), false).on_press(move || step_row_pitch(0.05))),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            text("天头")
+                                .text_size(px(TEXT_META))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(chip("-".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| {
+                                    let (t, b, l, r) =
+                                        p.margins_mm.unwrap_or((24.0, 18.0, 12.0, 12.0));
+                                    p.margins_mm = Some(((t - 1.0).max(4.0), b, l, r));
+                                })
+                            })
+                        }))
+                        .child(
+                            text(move || format!("{:.0}", ws.with(|w| w.margins().top / 4.0)))
+                                .text_size(px(TEXT_UI)),
+                        )
+                        .child(chip("+".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| {
+                                    let (t, b, l, r) =
+                                        p.margins_mm.unwrap_or((24.0, 18.0, 12.0, 12.0));
+                                    p.margins_mm = Some((t + 1.0, b, l, r));
+                                })
+                            })
+                        }))
+                        .child(
+                            text("地脚")
+                                .text_size(px(TEXT_META))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(chip("-".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| {
+                                    let (t, b, l, r) =
+                                        p.margins_mm.unwrap_or((24.0, 18.0, 12.0, 12.0));
+                                    p.margins_mm = Some((t, (b - 1.0).max(4.0), l, r));
+                                })
+                            })
+                        }))
+                        .child(
+                            text(move || format!("{:.0}", ws.with(|w| w.margins().bottom / 4.0)))
+                                .text_size(px(TEXT_UI)),
+                        )
+                        .child(chip("+".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| {
+                                    let (t, b, l, r) =
+                                        p.margins_mm.unwrap_or((24.0, 18.0, 12.0, 12.0));
+                                    p.margins_mm = Some((t, b + 1.0, l, r));
+                                })
+                            })
+                        })),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            text("左边")
+                                .text_size(px(TEXT_META))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(chip("-".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| {
+                                    let (t, b, l, r) =
+                                        p.margins_mm.unwrap_or((24.0, 18.0, 12.0, 12.0));
+                                    p.margins_mm = Some((t, b, (l - 1.0).max(4.0), r));
+                                })
+                            })
+                        }))
+                        .child(
+                            text(move || format!("{:.0}", ws.with(|w| w.margins().left / 4.0)))
+                                .text_size(px(TEXT_UI))
+                                .test_id("layout-margin-left"),
+                        )
+                        .child(chip("+".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| {
+                                    let (t, b, l, r) =
+                                        p.margins_mm.unwrap_or((24.0, 18.0, 12.0, 12.0));
+                                    p.margins_mm = Some((t, b, l + 1.0, r));
+                                })
+                            })
+                        }))
+                        .child(
+                            text("右边")
+                                .text_size(px(TEXT_META))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(chip("-".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| {
+                                    let (t, b, l, r) =
+                                        p.margins_mm.unwrap_or((24.0, 18.0, 12.0, 12.0));
+                                    p.margins_mm = Some((t, b, l, (r - 1.0).max(4.0)));
+                                })
+                            })
+                        }))
+                        .child(
+                            text(move || format!("{:.0}", ws.with(|w| w.margins().right / 4.0)))
+                                .text_size(px(TEXT_UI))
+                                .test_id("layout-margin-right"),
+                        )
+                        .child(chip("+".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| {
+                                    let (t, b, l, r) =
+                                        p.margins_mm.unwrap_or((24.0, 18.0, 12.0, 12.0));
+                                    p.margins_mm = Some((t, b, l, r + 1.0));
+                                })
+                            })
+                        })),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            text("栏线")
+                                .text_size(px(TEXT_META))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(chip("乌丝".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| p.ruling_kind = Some("wusi".into()))
+                            })
+                        }))
+                        .child(chip("朱丝".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| p.ruling_kind = Some("zhusi".into()))
+                            })
+                        }))
+                        .child(chip("无栏".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| p.ruling_kind = Some("none".into()))
+                            })
+                        }))
+                        .child(
+                            text("版框")
+                                .text_size(px(TEXT_META))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(chip("单边".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| p.frame_style = Some("single".into()))
+                            })
+                        }))
+                        .child(chip("双边".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| p.frame_style = Some("double".into()))
+                            })
+                        }))
+                        .child(chip("无框".into(), false).on_press(move || {
+                            ws.update(|w| {
+                                w.update_page_layout(|p| p.frame_style = Some("none".into()))
+                            })
+                        })),
+                )
+        },
+    );
 
     // ── 左右分隔条：7pt 热区，内里 1pt 细线；悬停 / 拖动时线变朱色 ──
     // 移动与抬起由根视图监听（甩出热区也不断拖），这里只管按下与双击复位。
+
+    let recent_panel = {
+        let confirm_discard = confirm_discard.clone();
+        let sync_editor = sync_editor.clone();
+        when(
+            move || recent_open.get(),
+            move || {
+                let items = crate::recent::load_recent();
+                view()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .mt_3()
+                    .flex_shrink_0()
+                    .rounded(px(RADIUS_PANEL))
+                    .border_1()
+                    .border_color(PAPER_EDGE)
+                    .bg(move || theme().background)
+                    .test_id("recent-panel")
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                text("最近打开")
+                                    .text_size(px(TEXT_UI))
+                                    .font_family(SERIF.family)
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                            .child(
+                                ghost_icon(
+                                    "关闭最近",
+                                    Some((icons::DESELECT, AdaptiveColor::rgb(INK, 0xe8e2d8))),
+                                )
+                                .on_press(move || recent_open.set(false)),
+                            ),
+                    )
+                    .children({
+                        if items.is_empty() {
+                            vec![
+                                view().child(
+                                    text("还没有打开过用户文稿")
+                                        .text_size(px(TEXT_META))
+                                        .text_color(move || theme().muted_foreground),
+                                ),
+                            ]
+                        } else {
+                            items
+                                .into_iter()
+                                .map(|path| {
+                                    let label = path
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("未命名")
+                                        .to_owned();
+                                    let full = path.display().to_string();
+                                    let confirm_discard = confirm_discard.clone();
+                                    let sync_editor = sync_editor.clone();
+                                    ghost(label.as_str())
+                                        .label(format!("打开 {full}"))
+                                        .tooltip(
+                                            text(full.clone())
+                                                .text_size(px(TEXT_META))
+                                                .font_family(SERIF.family),
+                                        )
+                                        .on_press(move || {
+                                            let path = path.clone();
+                                            let sync_editor = sync_editor.clone();
+                                            let go = Rc::new(move || {
+                                                let mut result = Err("未执行打开".into());
+                                                if !path.exists() {
+                                                    status.set(format!(
+                                                        "文件不存在：{}",
+                                                        path.display()
+                                                    ));
+                                                    return;
+                                                }
+                                                ws.update(|w| result = w.load_path(&path));
+                                                match result {
+                                                    Ok(()) => {
+                                                        status.set(format!(
+                                                            "已打开 {}",
+                                                            path.display()
+                                                        ));
+                                                        sync_editor();
+                                                        recent_open.set(false);
+                                                    }
+                                                    Err(e) => status.set(format!("打开失败：{e}")),
+                                                }
+                                            })
+                                                as Rc<dyn Fn()>;
+                                            confirm_discard(go);
+                                        })
+                                })
+                                .collect::<Vec<_>>()
+                        }
+                    })
+            },
+        )
+    };
+
     let split_handle = when(
         move || source_open.get(),
         move || {
@@ -1736,6 +2122,8 @@ pub fn App() -> impl IntoElement {
                         api.blur();
                     }
                 })
+                .child(recent_panel)
+                .child(layout_panel)
                 .child(tray_panel)
                 // 纸叶上下各一块弹性空白，平分剩余高度：纸叶 + 翻叶条在案头里垂直居中。
                 // 矮窗 + 印匣/检视条同开时仍留一条可点的空白（min 16），案头可滚动。

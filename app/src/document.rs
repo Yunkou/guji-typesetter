@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use guji_engine::StampSpec;
-use guji_svg::{SidecarError, parse_overlays};
+use guji_svg::{PageLayout, SidecarError, parse_overlays};
 
 use crate::model::{json_str, overlays_array_json};
 
@@ -160,6 +160,222 @@ pub fn sidecar_with_overlays(
         json_str(&title),
         overlays
     )
+}
+
+/// 侧车 JSON 顶层 meta.title（没有或解析失败则 None）。
+pub fn meta_title_from_sidecar(sidecar: Option<&str>) -> Option<String> {
+    let text = sidecar?;
+    let meta_at = text.find("\"meta\"")?;
+    let after = &text[meta_at..];
+    let end = after.find('}').unwrap_or(after.len());
+    let region = &after[..end];
+    let key = "\"title\"";
+    let bytes = region.as_bytes();
+    let key_b = key.as_bytes();
+    let mut i = 0;
+    while i + key_b.len() <= bytes.len() {
+        if &bytes[i..i + key_b.len()] == key_b {
+            let mut j = i + key_b.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j >= bytes.len() || bytes[j] != b':' {
+                i += 1;
+                continue;
+            }
+            j += 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j >= bytes.len() || bytes[j] != b'"' {
+                i += 1;
+                continue;
+            }
+            j += 1;
+            let start = j;
+            while j < bytes.len() {
+                if bytes[j] == b'\\' {
+                    j += 2;
+                    continue;
+                }
+                if bytes[j] == b'"' {
+                    let title = region[start..j].trim();
+                    if title.is_empty() {
+                        return None;
+                    }
+                    return Some(title.to_owned());
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 把版式字段写进侧车 JSON 的 page / ruling / banxin；保留 overlays 与其它顶层字段。
+pub fn sidecar_with_page_layout(
+    base: Option<&str>,
+    source_file: &str,
+    source_text: &str,
+    stamps: &[StampSpec],
+    layout: &PageLayout,
+) -> String {
+    // 先按 overlays 合并，再覆盖 page / ruling / banxin 对象
+    let mut json = sidecar_with_overlays(base, source_file, source_text, stamps);
+    let page = page_layout_json(layout);
+    if let Some(next) = replace_json_object_field(&json, "page", &page) {
+        json = next;
+    } else {
+        json = insert_top_level_object(&json, "page", &page);
+    }
+    let ruling = ruling_json(layout);
+    if let Some(next) = replace_json_object_field(&json, "ruling", &ruling) {
+        json = next;
+    } else {
+        json = insert_top_level_object(&json, "ruling", &ruling);
+    }
+    let banxin = banxin_json(layout);
+    if let Some(next) = replace_json_object_field(&json, "banxin", &banxin) {
+        json = next;
+    } else {
+        json = insert_top_level_object(&json, "banxin", &banxin);
+    }
+    if !json.ends_with('\n') {
+        json.push('\n');
+    }
+    json
+}
+
+fn page_layout_json(layout: &PageLayout) -> String {
+    let mut grid = Vec::new();
+    if let Some(c) = layout.columns {
+        grid.push(format!("\"columns\": {c}"));
+    }
+    if let Some(c) = layout.chars_per_column {
+        grid.push(format!("\"chars_per_column\": {c}"));
+    }
+    if let Some(v) = layout.font_size_mm {
+        grid.push(format!("\"font_size_mm\": {v}"));
+    }
+    if let Some(v) = layout.column_pitch_em {
+        grid.push(format!("\"column_pitch_em\": {v}"));
+    }
+    if let Some(v) = layout.row_pitch_em {
+        grid.push(format!("\"row_pitch_em\": {v}"));
+    }
+    let mut parts = Vec::new();
+    if !grid.is_empty() {
+        parts.push(format!("\"grid\": {{ {} }}", grid.join(", ")));
+    }
+    if let Some((t, b, l, r)) = layout.margins_mm {
+        parts.push(format!(
+            "\"margins_mm\": {{ \"top\": {t}, \"bottom\": {b}, \"left\": {l}, \"right\": {r} }}"
+        ));
+    }
+    if let Some(ref leaf) = layout.leaf_layout {
+        parts.push(format!("\"leaf\": {{ \"layout\": {} }}", json_str(leaf)));
+    }
+    format!("{{ {} }}", parts.join(", "))
+}
+
+fn ruling_json(layout: &PageLayout) -> String {
+    let mut parts = Vec::new();
+    if let Some(ref style) = layout.frame_style {
+        parts.push(format!("\"frame\": {{ \"style\": {} }}", json_str(style)));
+    }
+    if let Some(ref kind) = layout.ruling_kind {
+        parts.push(format!(
+            "\"column_lines\": {{ \"kind\": {} }}",
+            json_str(kind)
+        ));
+    }
+    format!("{{ {} }}", parts.join(", "))
+}
+
+fn banxin_json(layout: &PageLayout) -> String {
+    match layout.banxin_enabled {
+        Some(v) => format!("{{ \"enabled\": {} }}", if v { "true" } else { "false" }),
+        None => "{ }".into(),
+    }
+}
+
+/// 替换顶层对象字段 `"key": { ... }`；找不到返回 None。
+fn replace_json_object_field(json: &str, key: &str, object_json: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let bytes = json.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    let mut i = 0;
+    while i + needle_bytes.len() <= bytes.len() {
+        if &bytes[i..i + needle_bytes.len()] == needle_bytes {
+            let mut j = i + needle_bytes.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b':' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'{' {
+                    let start = j;
+                    let mut depth = 0i32;
+                    let mut k = j;
+                    while k < bytes.len() {
+                        match bytes[k] {
+                            b'{' => depth += 1,
+                            b'}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    let end = k + 1;
+                                    let mut out =
+                                        String::with_capacity(json.len() + object_json.len());
+                                    out.push_str(&json[..start]);
+                                    out.push_str(object_json);
+                                    out.push_str(&json[end..]);
+                                    return Some(out);
+                                }
+                            }
+                            b'"' => {
+                                k += 1;
+                                while k < bytes.len() {
+                                    if bytes[k] == b'\\' {
+                                        k += 2;
+                                        continue;
+                                    }
+                                    if bytes[k] == b'"' {
+                                        break;
+                                    }
+                                    k += 1;
+                                }
+                            }
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn insert_top_level_object(json: &str, key: &str, object_json: &str) -> String {
+    // 插在最后一个 } 前
+    if let Some(pos) = json.rfind('}') {
+        let insert = format!(",\n  \"{key}\": {object_json}");
+        let mut out = String::new();
+        out.push_str(json[..pos].trim_end().trim_end_matches(','));
+        out.push_str(&insert);
+        out.push_str("\n}");
+        if json[pos + 1..].contains('\n') || json.ends_with('\n') {
+            out.push('\n');
+        }
+        out
+    } else {
+        format!("{{\n  \"{key}\": {object_json}\n}}\n")
+    }
 }
 
 /// 源文本首个 `# 篇名` 行。
@@ -409,5 +625,16 @@ mod tests {
         assert_eq!(title_from_source("# 心經\n正文"), Some("心經".into()));
         assert_eq!(title_from_source("## 篇题\n# 卷首\n"), Some("卷首".into()));
         assert_eq!(title_from_source("无篇名"), None);
+    }
+
+    #[test]
+    fn meta_title_from_sidecar_reads_meta_object() {
+        let sc = r#"{"tenglu":1,"meta":{"title":"侧车旧题"},"overlays":[]}"#;
+        assert_eq!(
+            meta_title_from_sidecar(Some(sc)).as_deref(),
+            Some("侧车旧题")
+        );
+        assert_eq!(meta_title_from_sidecar(None), None);
+        assert_eq!(meta_title_from_sidecar(Some(r#"{"tenglu":1}"#)), None);
     }
 }

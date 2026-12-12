@@ -1,59 +1,470 @@
 //! `DisplayList` → PDF 写出器（零 Rust 依赖）。
 //!
-//! 为与 [`guji_svg`] 视觉对齐（本机 CJK 字体、印章），流程是：`guji_svg` 出每叶 SVG →
-//! 把非正方形的 SVG 补成正方形画布（viewBox 外扩、纸色铺满）→ 本机 `qlmanage -t`
-//! 栅格成正方形 PNG → `sips` 裁掉补上的边 → `sips` 转 JPEG → 嵌进多页 PDF（`/DCTDecode`）。
+//! 把显示列表编成场景 JSON，交给本机 Swift/CoreGraphics 助手画出矢量 PDF：
+//! 中文用系统楷体 / 宋体，Core Text 自动子集嵌入；版框、界行、鱼尾、句读、印章
+//! 都以路径 / 文字绘制，不再整页栅格。
 //!
-//! `qlmanage -t` 只出正方形缩略图，直接栅格横版页面会把右边裁掉，所以先补方再裁回，
-//! 让每页的宽高比与 SVG 一致、整叶完整可见。
-//! 纯矢量 + Identity-H 无内嵌字库时中文不显示；内嵌完整 TTC 过大，故采用本机栅格。
-//!
-//! 需要 macOS 的 `qlmanage` 与 `sips`。测试请设 `TENGLU_EXPORT_DIR`。
+//! 需要 macOS 与 `/usr/bin/swiftc`（首次会把 `tools/render_pdf.swift` 编到缓存）。
+//! 测试请设 `TENGLU_EXPORT_DIR`。
 
-use guji_engine::DisplayList;
-use guji_svg::SvgOptions;
+use guji_engine::{Color, DisplayList, Glyph, Item, Mark, Polygon, Stamp, StampBlend, Stroke};
+use guji_svg::{BASELINE_RATIO, SvgOptions};
+use std::fmt::Write;
 use std::fs;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 
 /// 多页 PDF：每页一叶，视觉对齐 SVG。
 pub fn render_pages(pages: &[DisplayList], options: &SvgOptions) -> io::Result<Vec<u8>> {
-    let svgs = guji_svg::render_pages(pages, options);
-    render_from_svgs(&svgs)
-}
-
-/// 由已生成的 SVG 页面组装 PDF。
-pub fn render_from_svgs(svgs: &[String]) -> io::Result<Vec<u8>> {
-    if svgs.is_empty() {
+    if pages.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "没有可导出的页",
         ));
     }
-    let tmp = tempfile_dir()?;
-    let mut pages: Vec<(u32, u32, Vec<u8>)> = Vec::with_capacity(svgs.len());
-    for (i, svg) in svgs.iter().enumerate() {
-        let svg_path = tmp.join(format!("page-{i}.svg"));
-        let padded = pad_to_square(svg);
-        fs::write(&svg_path, &padded.svg)?;
-        let square_png = rasterize_svg(&svg_path, &tmp)?;
-        let png_path = if padded.is_padded() {
-            let cropped = tmp.join(format!("page-{i}-crop.png"));
-            crop_padding(&square_png, &cropped, &padded)?;
-            cropped
-        } else {
-            square_png
-        };
-        let jpg_path = tmp.join(format!("page-{i}.jpg"));
-        png_to_jpeg(&png_path, &jpg_path)?;
-        let jpeg = fs::read(&jpg_path)?;
-        let (w, h) = jpeg_size(&jpeg)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "JPEG 尺寸无法读取"))?;
-        pages.push((w, h, jpeg));
+    let scene = build_scene(pages, options);
+    render_scene_json(&scene)
+}
+
+/// 旧栅格入口已移除；请改用 [`render_pages`]。
+pub fn render_from_svgs(_svgs: &[String]) -> io::Result<Vec<u8>> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "矢量 PDF 请用 render_pages(DisplayList)，不再从 SVG 栅格",
+    ))
+}
+
+fn build_scene(pages: &[DisplayList], options: &SvgOptions) -> String {
+    let fonts = font_list(&options.font_family);
+    let mut out = String::from("{\"pages\":[");
+    for (i, page) in pages.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let mut opts = options.clone();
+        if let Some((w, h)) = page.size {
+            opts.block_width = w;
+            opts.block_height = h;
+        }
+        append_page(&mut out, page, &opts, &fonts);
     }
+    out.push_str("]}");
+    out
+}
+
+fn font_list(family: &str) -> Vec<String> {
+    family
+        .split(',')
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s != "serif" && s != "sans-serif")
+        .collect()
+}
+
+fn append_page(out: &mut String, page: &DisplayList, options: &SvgOptions, fonts: &[String]) {
+    let (pw, ph) = options.paper_size();
+    out.push('{');
+    push_kv_num(out, "w", pw);
+    out.push(',');
+    push_kv_num(out, "h", ph);
+    if let Some(paper) = &options.paper {
+        out.push(',');
+        push_kv_str(out, "paper", paper);
+    }
+    out.push(',');
+    out.push_str("\"fonts\":");
+    push_str_array(out, fonts);
+    out.push(',');
+    out.push_str("\"items\":[");
+    let frame = Frame { options };
+    let mut first = true;
+    for item in &page.items {
+        let mut buf = String::new();
+        match item {
+            Item::Glyph(g) => frame.glyph(&mut buf, g),
+            Item::Stroke(s) => frame.stroke(&mut buf, s),
+            Item::Mark(m) => frame.mark(&mut buf, m),
+            Item::Polygon(p) => frame.polygon(&mut buf, p),
+            Item::Stamp(s) => frame.stamp(&mut buf, s),
+        }
+        if buf.is_empty() {
+            continue;
+        }
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        out.push_str(&buf);
+    }
+    out.push_str("]}");
+}
+
+struct Frame<'a> {
+    options: &'a SvgOptions,
+}
+
+impl Frame<'_> {
+    fn x(&self, engine_x: f32) -> f32 {
+        self.options.margins.left + self.options.block_width - engine_x
+    }
+    fn y(&self, engine_y: f32) -> f32 {
+        self.options.margins.top + engine_y
+    }
+    fn color(&self, c: Color) -> &str {
+        self.options.color(c)
+    }
+
+    fn glyph(&self, out: &mut String, glyph: &Glyph) {
+        if glyph.ch.is_control() {
+            return;
+        }
+        let cx = self.x(glyph.origin.x) - glyph.size / 2.0;
+        let baseline = self.y(glyph.origin.y) + BASELINE_RATIO * glyph.size;
+        out.push('{');
+        push_kv_str(out, "t", "g");
+        out.push(',');
+        push_kv_str(out, "c", &glyph.ch.to_string());
+        out.push(',');
+        push_kv_num(out, "x", cx);
+        out.push(',');
+        push_kv_num(out, "y", baseline);
+        out.push(',');
+        push_kv_num(out, "s", glyph.size);
+        out.push(',');
+        push_kv_str(out, "col", self.color(glyph.color));
+        out.push('}');
+    }
+
+    fn stroke(&self, out: &mut String, stroke: &Stroke) {
+        out.push('{');
+        push_kv_str(out, "t", "l");
+        out.push(',');
+        push_kv_num(out, "x1", self.x(stroke.from.x));
+        out.push(',');
+        push_kv_num(out, "y1", self.y(stroke.from.y));
+        out.push(',');
+        push_kv_num(out, "x2", self.x(stroke.to.x));
+        out.push(',');
+        push_kv_num(out, "y2", self.y(stroke.to.y));
+        out.push(',');
+        push_kv_num(out, "w", stroke.width);
+        out.push(',');
+        push_kv_str(out, "col", self.color(stroke.color));
+        out.push('}');
+    }
+
+    fn mark(&self, out: &mut String, mark: &Mark) {
+        let sw = mark.stroke_width.unwrap_or(mark.radius * 0.35);
+        out.push('{');
+        push_kv_str(out, "t", "c");
+        out.push(',');
+        push_kv_num(out, "x", self.x(mark.center.x));
+        out.push(',');
+        push_kv_num(out, "y", self.y(mark.center.y));
+        out.push(',');
+        push_kv_num(out, "r", mark.radius);
+        out.push(',');
+        out.push_str("\"fill\":");
+        out.push_str(if mark.filled { "true" } else { "false" });
+        out.push(',');
+        push_kv_str(out, "col", self.color(mark.color));
+        out.push(',');
+        push_kv_num(out, "sw", sw);
+        out.push('}');
+    }
+
+    fn polygon(&self, out: &mut String, polygon: &Polygon) {
+        if polygon.points.len() < 3 {
+            return;
+        }
+        out.push('{');
+        push_kv_str(out, "t", "p");
+        out.push(',');
+        out.push_str("\"pts\":[");
+        for (i, p) in polygon.points.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push('[');
+            push_num(out, self.x(p.x));
+            out.push(',');
+            push_num(out, self.y(p.y));
+            out.push(']');
+        }
+        out.push(']');
+        if let Some(fill) = polygon.fill {
+            out.push(',');
+            push_kv_str(out, "fill", self.color(fill));
+        }
+        if let Some((c, w)) = polygon.stroke {
+            out.push(',');
+            push_kv_str(out, "stroke", self.color(c));
+            out.push(',');
+            push_kv_num(out, "sw", w);
+        }
+        out.push('}');
+    }
+
+    fn stamp(&self, out: &mut String, stamp: &Stamp) {
+        let Some(asset) = self.options.stamp_assets.get(&stamp.asset) else {
+            return;
+        };
+        let cmds = parse_stamp_svg(asset);
+        if cmds.is_empty() {
+            return;
+        }
+        let fonts = stamp_fonts(asset);
+        out.push('{');
+        push_kv_str(out, "t", "stamp");
+        out.push(',');
+        push_kv_num(out, "x", self.x(stamp.center.x));
+        out.push(',');
+        push_kv_num(out, "y", self.y(stamp.center.y));
+        out.push(',');
+        push_kv_num(out, "w", stamp.width);
+        out.push(',');
+        push_kv_num(out, "h", stamp.height);
+        out.push(',');
+        push_kv_num(out, "rot", stamp.rotation_deg);
+        out.push(',');
+        push_kv_num(out, "op", stamp.opacity);
+        out.push(',');
+        push_kv_str(
+            out,
+            "blend",
+            match stamp.blend {
+                StampBlend::Multiply => "multiply",
+                StampBlend::Normal => "normal",
+            },
+        );
+        out.push(',');
+        out.push_str("\"fonts\":");
+        push_str_array(out, &fonts);
+        out.push(',');
+        out.push_str("\"cmds\":[");
+        for (i, c) in cmds.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(c);
+        }
+        out.push_str("]}");
+    }
+}
+
+fn stamp_fonts(svg: &str) -> Vec<String> {
+    let key = "font-family=\"";
+    if let Some(i) = svg.find(key) {
+        let rest = &svg[i + key.len()..];
+        if let Some(j) = rest.find("\"") {
+            return font_list(&rest[..j]);
+        }
+    }
+    font_list("Songti SC, STSong, serif")
+}
+
+fn parse_stamp_svg(svg: &str) -> Vec<String> {
+    let mut cmds = Vec::new();
+    let default_fill = attr_in_tag(svg, "svg", "fill").unwrap_or_else(|| "#c0392b".into());
+    let mut rest = svg;
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start..];
+        if rest.starts_with("</") {
+            rest = &rest[1..];
+            continue;
+        }
+        let Some(end) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[1..end];
+        let name = tag.split_whitespace().next().unwrap_or("");
+        let self_close = tag.ends_with('/');
+        let after = &rest[end + 1..];
+        match name {
+            "rect" => {
+                let mut c = String::from("{\"t\":\"rect\"");
+                c.push(',');
+                push_kv_num(&mut c, "x", attr_f(tag, "x").unwrap_or(0.0));
+                c.push(',');
+                push_kv_num(&mut c, "y", attr_f(tag, "y").unwrap_or(0.0));
+                c.push(',');
+                push_kv_num(&mut c, "w", attr_f(tag, "width").unwrap_or(0.0));
+                c.push(',');
+                push_kv_num(&mut c, "h", attr_f(tag, "height").unwrap_or(0.0));
+                if let Some(rx) = attr_f(tag, "rx") {
+                    c.push(',');
+                    push_kv_num(&mut c, "rx", rx);
+                }
+                let fill = attr(tag, "fill").unwrap_or_else(|| "none".into());
+                let stroke = attr(tag, "stroke").unwrap_or_else(|| "none".into());
+                c.push(',');
+                push_kv_str(&mut c, "fill", &fill);
+                c.push(',');
+                push_kv_str(&mut c, "stroke", &stroke);
+                c.push(',');
+                push_kv_num(&mut c, "sw", attr_f(tag, "stroke-width").unwrap_or(0.0));
+                c.push('}');
+                cmds.push(c);
+                rest = after;
+            }
+            "ellipse" => {
+                let mut c = String::from("{\"t\":\"ellipse\"");
+                c.push(',');
+                push_kv_num(&mut c, "x", attr_f(tag, "cx").unwrap_or(0.0));
+                c.push(',');
+                push_kv_num(&mut c, "y", attr_f(tag, "cy").unwrap_or(0.0));
+                c.push(',');
+                push_kv_num(&mut c, "rx", attr_f(tag, "rx").unwrap_or(0.0));
+                c.push(',');
+                push_kv_num(&mut c, "ry", attr_f(tag, "ry").unwrap_or(0.0));
+                let fill = attr(tag, "fill").unwrap_or_else(|| "none".into());
+                let stroke = attr(tag, "stroke").unwrap_or_else(|| "none".into());
+                c.push(',');
+                push_kv_str(&mut c, "fill", &fill);
+                c.push(',');
+                push_kv_str(&mut c, "stroke", &stroke);
+                c.push(',');
+                push_kv_num(&mut c, "sw", attr_f(tag, "stroke-width").unwrap_or(0.0));
+                c.push('}');
+                cmds.push(c);
+                rest = after;
+            }
+            "text" => {
+                let (content, next) = if self_close {
+                    (String::new(), after)
+                } else if let Some(i) = after.find("</text>") {
+                    (after[..i].to_owned(), &after[i + 7..])
+                } else {
+                    (String::new(), after)
+                };
+                let ch = content.trim();
+                if !ch.is_empty() {
+                    let fill = attr(tag, "fill").unwrap_or_else(|| default_fill.clone());
+                    let mut c = String::from("{\"t\":\"g\"");
+                    c.push(',');
+                    push_kv_str(&mut c, "c", ch);
+                    c.push(',');
+                    push_kv_num(&mut c, "x", attr_f(tag, "x").unwrap_or(0.0));
+                    c.push(',');
+                    push_kv_num(&mut c, "y", attr_f(tag, "y").unwrap_or(0.0));
+                    c.push(',');
+                    push_kv_num(&mut c, "s", attr_f(tag, "font-size").unwrap_or(24.0));
+                    c.push(',');
+                    push_kv_str(&mut c, "col", &fill);
+                    c.push('}');
+                    cmds.push(c);
+                }
+                rest = next;
+            }
+            _ => {
+                rest = after;
+            }
+        }
+    }
+    cmds
+}
+
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let key = format!("{}=\"", name);
+    let i = tag.find(&key)?;
+    let rest = &tag[i + key.len()..];
+    let j = rest.find("\"")?;
+    Some(rest[..j].to_owned())
+}
+
+fn attr_in_tag(svg: &str, tag_name: &str, name: &str) -> Option<String> {
+    let start = svg.find(&format!("<{}", tag_name))?;
+    let end = svg[start..].find('>')? + start;
+    attr(&svg[start..end], name)
+}
+
+fn attr_f(tag: &str, name: &str) -> Option<f32> {
+    attr(tag, name)?.parse().ok()
+}
+
+fn push_kv_str(out: &mut String, k: &str, v: &str) {
+    out.push('"');
+    out.push_str(k);
+    out.push_str("\":");
+    push_str(out, v);
+}
+
+fn push_kv_num(out: &mut String, k: &str, v: f32) {
+    out.push('"');
+    out.push_str(k);
+    out.push_str("\":");
+    push_num(out, v);
+}
+
+fn push_str(out: &mut String, v: &str) {
+    out.push('"');
+    for ch in v.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn push_num(out: &mut String, v: f32) {
+    if !v.is_finite() {
+        out.push('0');
+        return;
+    }
+    let mut s = format!("{v:.4}");
+    while s.contains('.') && s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    if s == "-0" {
+        out.push('0');
+    } else {
+        out.push_str(&s);
+    }
+}
+
+fn push_str_array(out: &mut String, items: &[String]) {
+    out.push('[');
+    for (i, s) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_str(out, s);
+    }
+    out.push(']');
+}
+
+fn render_scene_json(scene: &str) -> io::Result<Vec<u8>> {
+    let tmp = tempfile_dir()?;
+    let json_path = tmp.join("scene.json");
+    let pdf_path = tmp.join("out.pdf");
+    fs::write(&json_path, scene)?;
+    let bin = renderer_bin()?;
+    let output = Command::new(&bin).arg(&json_path).arg(&pdf_path).output()?;
+    if !output.status.success() {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(io::Error::other(format!(
+            "tenglu-render-pdf 失败：{}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    let bytes = fs::read(&pdf_path)?;
     let _ = fs::remove_dir_all(&tmp);
-    Ok(build_pdf_from_jpegs(&pages))
+    if !bytes.starts_with(b"%PDF") {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "未写出 PDF"));
+    }
+    Ok(bytes)
 }
 
 fn tempfile_dir() -> io::Result<PathBuf> {
@@ -69,375 +480,110 @@ fn tempfile_dir() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// 补成正方形后的 SVG 与几何信息（单位：SVG 用户单位）。
-struct PaddedSvg {
-    svg: String,
-    width: f32,
-    height: f32,
-    side: f32,
-    /// 左侧补白
-    pad_left: f32,
-    /// 上侧补白
-    pad_top: f32,
-}
-
-impl PaddedSvg {
-    fn is_padded(&self) -> bool {
-        self.pad_left > 0.01 || self.pad_top > 0.01
+fn renderer_bin() -> io::Result<PathBuf> {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(p) = BIN.get() {
+        return Ok(p.clone());
     }
-}
-
-/// 非正方形的 SVG：外层 `<svg>` 改成正方形，viewBox 向短边两侧外扩，内容居中；
-/// 纸底 `<rect width="100%" height="100%">` 改为覆盖整个正方形，补白与纸色一致。
-fn pad_to_square(svg: &str) -> PaddedSvg {
-    let plain = |svg: &str| PaddedSvg {
-        svg: svg.to_owned(),
-        width: 0.0,
-        height: 0.0,
-        side: 0.0,
-        pad_left: 0.0,
-        pad_top: 0.0,
+    let src = swift_source_path()?;
+    let cache = std::env::temp_dir().join("tenglu-render-pdf-bin");
+    let src_meta = fs::metadata(&src)?;
+    let need = match fs::metadata(&cache) {
+        Ok(m) => m.modified().ok() < src_meta.modified().ok(),
+        Err(_) => true,
     };
-    let Some(start) = svg.find("<svg") else {
-        return plain(svg);
-    };
-    let Some(rel_end) = svg[start..].find('>') else {
-        return plain(svg);
-    };
-    let end = start + rel_end + 1;
-    let tag = &svg[start..end];
-    let (Some(w), Some(h)) = (attr_number(tag, "width"), attr_number(tag, "height")) else {
-        return plain(svg);
-    };
-    if w <= 0.0 || h <= 0.0 || (w - h).abs() < 0.01 {
-        return plain(svg);
-    }
-    let side = w.max(h);
-    let pad_left = (side - w) / 2.0;
-    let pad_top = (side - h) / 2.0;
-    let mut new_tag = set_attr(tag, "width", &fmt_num(side));
-    new_tag = set_attr(&new_tag, "height", &fmt_num(side));
-    let view_box = format!(
-        "{} {} {} {}",
-        fmt_num(-pad_left),
-        fmt_num(-pad_top),
-        fmt_num(side),
-        fmt_num(side)
-    );
-    new_tag = set_attr(&new_tag, "viewBox", &view_box);
-    let mut out = String::with_capacity(svg.len() + 64);
-    out.push_str(&svg[..start]);
-    out.push_str(&new_tag);
-    out.push_str(&svg[end..]);
-    // 纸底铺满正方形（只改第一处整页底色矩形）
-    if let Some(r) = out.find("<rect width=\"100%\" height=\"100%\"") {
-        let replacement = format!(
-            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
-            fmt_num(-pad_left),
-            fmt_num(-pad_top),
-            fmt_num(side),
-            fmt_num(side)
-        );
-        out.replace_range(
-            r..r + "<rect width=\"100%\" height=\"100%\"".len(),
-            &replacement,
-        );
-    }
-    PaddedSvg {
-        svg: out,
-        width: w,
-        height: h,
-        side,
-        pad_left,
-        pad_top,
-    }
-}
-
-fn fmt_num(v: f32) -> String {
-    let mut s = format!("{v:.3}");
-    while s.contains('.') && s.ends_with('0') {
-        s.pop();
-    }
-    if s.ends_with('.') {
-        s.pop();
-    }
-    if s == "-0" { "0".to_owned() } else { s }
-}
-
-/// 读外层标签上的数值属性（可带 px 等单位后缀则失败，SVG 写出器不带单位）。
-fn attr_number(tag: &str, name: &str) -> Option<f32> {
-    attr_value(tag, name)?.parse().ok()
-}
-
-fn attr_value(tag: &str, name: &str) -> Option<String> {
-    let key = format!(" {name}=\"");
-    let i = tag.find(&key)?;
-    let rest = &tag[i + key.len()..];
-    let j = rest.find('"')?;
-    Some(rest[..j].to_owned())
-}
-
-fn set_attr(tag: &str, name: &str, value: &str) -> String {
-    let key = format!(" {name}=\"");
-    if let Some(i) = tag.find(&key) {
-        let rest = &tag[i + key.len()..];
-        if let Some(j) = rest.find('"') {
-            return format!("{}{}{}", &tag[..i + key.len()], value, &rest[j..]);
+    if need {
+        let output = Command::new("/usr/bin/swiftc")
+            .args(["-O", "-o"])
+            .arg(&cache)
+            .arg(&src)
+            .output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "swiftc 编译失败：{}",
+                String::from_utf8_lossy(&output.stderr)
+            )));
         }
     }
-    // 没有该属性：插在结尾 `>` 前
-    let close = tag.rfind('>').unwrap_or(tag.len());
-    format!("{} {name}=\"{value}\"{}", &tag[..close], &tag[close..])
+    let _ = BIN.set(cache.clone());
+    Ok(cache)
 }
 
-fn png_size(path: &Path) -> io::Result<(u32, u32)> {
-    let bytes = fs::read(path)?;
-    if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "不是 PNG"));
-    }
-    let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
-    let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
-    Ok((w, h))
-}
-
-/// 从正方形栅格图里裁出原页面区域。`sips --cropOffset` 的两个参数依次是纵向、横向偏移。
-fn crop_padding(square: &Path, out: &Path, p: &PaddedSvg) -> io::Result<()> {
-    let (pw, ph) = png_size(square)?;
-    let side_px = pw.min(ph) as f32;
-    let k = side_px / p.side;
-    let crop_w = (p.width * k).round().max(1.0) as u32;
-    let crop_h = (p.height * k).round().max(1.0) as u32;
-    let off_x = (p.pad_left * k).round() as u32;
-    let off_y = (p.pad_top * k).round() as u32;
-    let output = Command::new("sips")
-        .args(["-c", &crop_h.to_string(), &crop_w.to_string()])
-        .args(["--cropOffset", &off_y.to_string(), &off_x.to_string()])
-        .arg(square)
-        .arg("--out")
-        .arg(out)
-        .output()?;
-    if !output.status.success() || !out.is_file() {
-        return Err(io::Error::other(format!(
-            "sips 裁边失败：{}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    Ok(())
-}
-
-fn rasterize_svg(svg_path: &Path, out_dir: &Path) -> io::Result<PathBuf> {
-    let output = Command::new("qlmanage")
-        .args(["-t", "-s", "1600", "-o"])
-        .arg(out_dir)
-        .arg(svg_path)
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "qlmanage 栅格失败：{}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    let name = svg_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("page.svg");
-    let png = out_dir.join(format!("{name}.png"));
-    if png.is_file() {
-        return Ok(png);
-    }
-    let alt = out_dir.join(format!(
-        "{}.png",
-        svg_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("page")
-    ));
-    if alt.is_file() {
-        return Ok(alt);
+fn swift_source_path() -> io::Result<PathBuf> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let p = manifest_dir.join("tools/render_pdf.swift");
+    if p.is_file() {
+        return Ok(p);
     }
     Err(io::Error::new(
         io::ErrorKind::NotFound,
-        format!("qlmanage 未写出 PNG（预期 {}）", png.display()),
+        format!("找不到 {}", p.display()),
     ))
-}
-
-fn png_to_jpeg(png: &Path, jpeg: &Path) -> io::Result<()> {
-    let output = Command::new("sips")
-        .args(["-s", "format", "jpeg", "-s", "formatOptions", "90"])
-        .arg(png)
-        .args(["--out"])
-        .arg(jpeg)
-        .output()?;
-    if !output.status.success() || !jpeg.is_file() {
-        return Err(io::Error::other(format!(
-            "sips 转 JPEG 失败：{}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    Ok(())
-}
-
-fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
-    // 扫 SOF0/SOF2 标记
-    let mut i = 2usize;
-    while i + 9 < jpeg.len() {
-        if jpeg[i] != 0xFF {
-            i += 1;
-            continue;
-        }
-        let marker = jpeg[i + 1];
-        if marker == 0xD8 || marker == 0xD9 {
-            i += 2;
-            continue;
-        }
-        if i + 4 >= jpeg.len() {
-            break;
-        }
-        let len = u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]) as usize;
-        if matches!(marker, 0xC0..=0xC2) {
-            let h = u16::from_be_bytes([jpeg[i + 5], jpeg[i + 6]]) as u32;
-            let w = u16::from_be_bytes([jpeg[i + 7], jpeg[i + 8]]) as u32;
-            return Some((w, h));
-        }
-        i += 2 + len;
-    }
-    None
-}
-
-fn build_pdf_from_jpegs(pages: &[(u32, u32, Vec<u8>)]) -> Vec<u8> {
-    let mut objects: Vec<Vec<u8>> = Vec::new();
-    objects.push(Vec::new()); // 1 catalog
-    objects.push(Vec::new()); // 2 pages
-
-    let mut page_ids = Vec::new();
-    for (w, h, jpeg) in pages {
-        let img_id = objects.len() + 1;
-        objects.push(jpeg_xobject(*w, *h, jpeg));
-        let content = format!("q {w} 0 0 {h} 0 0 cm /Im0 Do Q\n");
-        let content_id = objects.len() + 1;
-        objects.push(stream_obj(content.as_bytes()));
-        let page_id = objects.len() + 1;
-        objects.push(
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents {content_id} 0 R /Resources << /XObject << /Im0 {img_id} 0 R >> >> >>"
-            )
-            .into_bytes(),
-        );
-        page_ids.push(page_id);
-    }
-
-    let kids = page_ids
-        .iter()
-        .map(|id| format!("{id} 0 R"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    objects[1] = format!(
-        "<< /Type /Pages /Kids [{kids}] /Count {} >>",
-        page_ids.len()
-    )
-    .into_bytes();
-    objects[0] = b"<< /Type /Catalog /Pages 2 0 R >>".to_vec();
-    write_pdf(&objects, 1)
-}
-
-fn jpeg_xobject(w: u32, h: u32, jpeg: &[u8]) -> Vec<u8> {
-    let mut out = format!(
-        "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} \
-         /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
-        jpeg.len()
-    )
-    .into_bytes();
-    out.extend_from_slice(jpeg);
-    out.extend_from_slice(b"\nendstream");
-    out
-}
-
-fn stream_obj(data: &[u8]) -> Vec<u8> {
-    let mut out = format!("<< /Length {} >>\nstream\n", data.len()).into_bytes();
-    out.extend_from_slice(data);
-    if !data.ends_with(b"\n") {
-        out.push(b'\n');
-    }
-    out.extend_from_slice(b"endstream");
-    out
-}
-
-fn write_pdf(objects: &[Vec<u8>], catalog_id: usize) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::new();
-    out.extend_from_slice(b"%PDF-1.4\n");
-    out.extend_from_slice(b"%\xE2\xE3\xCF\xD3\n");
-    let mut offsets = Vec::with_capacity(objects.len() + 1);
-    offsets.push(0);
-    for (i, body) in objects.iter().enumerate() {
-        offsets.push(out.len());
-        let _ = writeln!(out, "{} 0 obj", i + 1);
-        out.extend_from_slice(body);
-        out.extend_from_slice(b"\nendobj\n");
-    }
-    let xref_at = out.len();
-    let _ = write!(out, "xref\n0 {}\n", objects.len() + 1);
-    out.extend_from_slice(b"0000000000 65535 f \n");
-    for off in offsets.iter().skip(1) {
-        let _ = writeln!(out, "{off:010} 00000 n ");
-    }
-    let _ = write!(
-        out,
-        "trailer\n<< /Size {} /Root {} 0 R >>\nstartxref\n{}\n%%EOF\n",
-        objects.len() + 1,
-        catalog_id,
-        xref_at
-    );
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use guji_engine::Point;
+    use guji_svg::Margins;
 
-    #[test]
-    fn pdf_from_svg_has_header_and_jpeg() {
-        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90" viewBox="0 0 120 90">
-  <rect width="100%" height="100%" fill="#faf6ee"/>
-  <text x="60" y="50" font-size="28" text-anchor="middle" font-family="Songti SC, serif" fill="#1b1612">甲</text>
-</svg>"##;
-        let pdf = render_from_svgs(&[svg.to_owned()]).expect("qlmanage+sips");
-        assert!(pdf.starts_with(b"%PDF-1.4"));
-        assert!(pdf.windows(5).any(|w| w == b"%%EOF"));
-        assert!(
-            pdf.windows(10).any(|w| w == b"/DCTDecode"),
-            "{:?}",
-            &pdf[0..80.min(pdf.len())]
-        );
-        assert!(pdf.len() > 1000);
-        // 页面宽高比与 SVG 一致（120×90 → 4:3），不再是 qlmanage 的正方形
-        let text = String::from_utf8_lossy(&pdf);
-        let i = text.find("/MediaBox [0 0 ").expect("MediaBox");
-        let rest = &text[i + "/MediaBox [0 0 ".len()..];
-        let nums: Vec<f32> = rest[..rest.find(']').unwrap()]
-            .split_whitespace()
-            .map(|n| n.parse().unwrap())
-            .collect();
-        let ratio = nums[0] / nums[1];
-        assert!((ratio - 120.0 / 90.0).abs() < 0.01, "MediaBox {nums:?}");
+    fn sample_list() -> (DisplayList, SvgOptions) {
+        let list = DisplayList {
+            size: Some((120.0, 160.0)),
+            items: vec![
+                Item::Stroke(Stroke::new(
+                    Point { x: 0.0, y: 0.0 },
+                    Point { x: 120.0, y: 0.0 },
+                    1.0,
+                )),
+                Item::Glyph(Glyph::new('甲', Point { x: 40.0, y: 40.0 }, 28.0)),
+                Item::Mark(Mark::ring(Point { x: 20.0, y: 80.0 }, 3.0, 0.6)),
+                Item::Polygon(Polygon {
+                    points: vec![
+                        Point { x: 10.0, y: 100.0 },
+                        Point { x: 30.0, y: 100.0 },
+                        Point { x: 20.0, y: 120.0 },
+                    ],
+                    fill: Some(Color::Ink),
+                    stroke: None,
+                }),
+            ],
+        };
+        let opts = SvgOptions::kaishu_xuan(120.0, 160.0).with_margins(Margins::uniform(12.0));
+        (list, opts)
     }
 
     #[test]
-    fn padding_squares_the_canvas_and_keeps_content_centered() {
-        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">
-  <rect width="100%" height="100%" fill="#faf6ee"/>
-</svg>"##;
-        let p = pad_to_square(svg);
-        assert!(p.is_padded());
-        assert!(p.svg.contains(r#"width="200" height="200""#), "{}", p.svg);
-        assert!(p.svg.contains(r#"viewBox="0 -50 200 200""#), "{}", p.svg);
-        assert!(
-            p.svg
-                .contains(r#"<rect x="0" y="-50" width="200" height="200""#),
-            "{}",
-            p.svg
+    fn vector_pdf_has_font_subset_and_no_jpeg() {
+        let (list, opts) = sample_list();
+        let pdf = render_pages(&[list], &opts).expect("swift render");
+        assert!(pdf.starts_with(b"%PDF"));
+        assert!(pdf.windows(5).any(|w| w == b"%%EOF"));
+        assert!(!pdf.windows(9).any(|w| w == b"DCTDecode"), "不得整页 JPEG");
+        assert!(!pdf.windows(4).any(|w| w == b"JFIF"), "不得 JPEG");
+        assert!(pdf.windows(8).any(|w| w == b"FontFile"), "应嵌入子集字体");
+        assert!(pdf.windows(8).any(|w| w == b"BaseFont"), "应有 BaseFont");
+        assert!(pdf.len() > 500, "太小: {}", pdf.len());
+        assert!(pdf.len() < 200_000, "疑似未子集或塞了整库: {}", pdf.len());
+    }
+
+    #[test]
+    fn stamp_svg_parses_rect_ellipse_text() {
+        let yinshou = concat!(
+            "<svg font-family=\"Songti SC\" fill=\"#c0392b\">",
+            "<rect x=\"3\" y=\"3\" width=\"94\" height=\"94\" fill=\"none\" stroke=\"#c0392b\" stroke-width=\"6\"/>",
+            "<text x=\"72\" y=\"44\" font-size=\"38\">般</text></svg>"
         );
-        let square = pad_to_square(r#"<svg width="50" height="50"></svg>"#);
-        assert!(!square.is_padded());
+        let cmds = parse_stamp_svg(yinshou);
+        assert!(cmds.iter().any(|c| c.contains("\"t\":\"rect\"")));
+        assert!(cmds.iter().any(|c| c.contains("\"c\":\"般\"")));
+        let yajiao = concat!(
+            "<svg fill=\"#c0392b\">",
+            "<ellipse cx=\"50\" cy=\"50\" rx=\"45\" ry=\"46\" fill=\"none\" stroke=\"#c0392b\" stroke-width=\"6\"/>",
+            "<text x=\"50\" y=\"47\" font-size=\"36\">謄</text></svg>"
+        );
+        let cmds2 = parse_stamp_svg(yajiao);
+        assert!(cmds2.iter().any(|c| c.contains("ellipse")));
+        assert!(cmds2.iter().any(|c| c.contains("謄")));
     }
 }

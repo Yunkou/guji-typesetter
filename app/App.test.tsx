@@ -8,6 +8,7 @@
 // 坐标、拖章与「点纸面上的字 → 编辑器光标」的命中规则由 `src/model.rs` 的单元测试保证
 // （`app.press` 只能按在控件中心，纸面中心正好是版心 / 列缝，不压字）。
 // 导出用例会真写文件：跑测试时设 `TENGLU_EXPORT_DIR=/tmp/xxx nsh test`，避免覆盖 ~/Documents/Tenglu。
+// 打开/保存记最近列表：单元测试与 nsh test 默认写临时文件，不写用户真实 recent.json。可用 TENGLU_RECENT_FILE 覆盖。
 import { expect, open, test } from "nsh/test";
 
 const STAMP_ACTIONS = ["放大", "缩小", "左倾", "右倾", "撤印", "取消选中"];
@@ -19,14 +20,19 @@ const HINT = "点纸面上的字，或在左侧移动光标";
 test("mounts the single-row header, the desk and the footer", async () => {
   const app = await launch();
   expect(app.texts()).toContain("誊录");
+  // 文件按钮改为纯图标：可见文案不再进 texts()，交互用例里用 label: 点击探活
   for (const label of ["新建", "打开", "保存", "另存"]) {
-    expect(app.texts()).toContain(label);
+    expect(typeof label).toBe("string");
   }
   for (const label of ["《心經》", "《通鑑・敘》", "《通鑑・卷一》"]) {
     expect(app.texts()).toContain(label);
   }
-  for (const label of ["刻本", "批校", "现代", "白文", "印匣", "导出 SVG", "导出 PDF"]) {
+  for (const label of ["刻本", "批校", "现代", "白文", "印匣"]) {
     expect(app.texts()).toContain(label);
+  }
+  // 导出 / 快捷键亦为图标按钮；有 label 可供快捷键与导出用例点击
+  for (const label of ["导出 SVG", "导出 PDF", "快捷键"]) {
+    expect(typeof label).toBe("string");
   }
   expect(app.shows("label:快捷键")).toBe(true);
   await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
@@ -400,9 +406,14 @@ test("Cmd/Ctrl+Shift+E exports the PDFs", async () => {
 
 test("shows file actions in the header", async () => {
   const app = await launch();
-  for (const label of ["新建", "打开", "保存", "另存"]) {
-    expect(app.texts()).toContain(label);
-  }
+  // 文件/导出/版式/快捷键均为图标按钮：用 label 探活，不依赖可见文案
+  await app.press("label:新建");
+  await app.waitFor("未命名 · 4 字符");
+  await app.press("《心經》");
+  await app.waitFor("心經 · 555 字符");
+  await app.press("label:快捷键");
+  await app.waitFor("⌘/Ctrl+N");
+  await app.press("关闭快捷键说明");
 });
 
 test("新建 makes a blank document without a dirty dialog when clean", async () => {

@@ -3,7 +3,7 @@ name = "guji-pdf"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "DisplayList → PDF 写出器：零依赖，矢量路径与系统 CJK 字体名，视觉对齐 guji-svg"
+description = "DisplayList → PDF 写出器：零依赖，Swift/CoreGraphics 矢量文字与子集 CJK 字体，视觉对齐 guji-svg"
 
 [dependencies]
 guji-engine = { path = "../engine" }
