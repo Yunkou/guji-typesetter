@@ -267,6 +267,24 @@ impl DocumentLayout {
             })
             .or_else(|| self.source_map.iter().min_by_key(|s| s.span.start))
     }
+
+    /// 源文本字节区间 `[start, end)` 覆盖到的字格（含夹注、批注等小字）。
+    /// `start == end` 时与 [`Self::spot_for_offset`] 相同，只返回光标那一格。
+    /// 区间可跨列、跨叶；调用方再按 `page` 过滤。
+    pub fn spots_for_range(&self, start: usize, end: usize) -> Vec<&GlyphSpot> {
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        if start == end {
+            return self.spot_for_offset(start).into_iter().collect();
+        }
+        self.source_map
+            .iter()
+            .filter(|s| s.span.start < end && s.span.end > start)
+            .collect()
+    }
 }
 
 /// 批注文字 → 小字（含句读）与各字的源文本位置。
@@ -2078,6 +2096,31 @@ mod tests {
         assert_eq!(layout.spot_at(wu.page, center(wu)), Some(wu));
         assert_eq!(layout.spot_at(jia.page, Point { x: -50.0, y: -50.0 }), None);
         assert_eq!(layout.spot_at(jia.page + 9, center(jia)), None);
+    }
+
+    #[test]
+    fn spots_for_range_covers_every_overlapping_glyph() {
+        let layout = spanned(8, MIXED, mapped_opts());
+        let at = |t: &str| MIXED.find(t).unwrap();
+        let spots = layout.spots_for_range(at("甲"), at("乙") + "乙".len());
+        let texts: Vec<&str> = spots
+            .iter()
+            .map(|s| &MIXED[s.span.start..s.span.end])
+            .collect();
+        assert!(texts.contains(&"甲") && texts.contains(&"乙"), "{texts:?}");
+        // collapsed
+        assert_eq!(
+            layout
+                .spots_for_range(at("戊"), at("戊"))
+                .into_iter()
+                .map(|s| &MIXED[s.span.start..s.span.end])
+                .collect::<Vec<_>>(),
+            layout
+                .spot_for_offset(at("戊"))
+                .into_iter()
+                .map(|s| &MIXED[s.span.start..s.span.end])
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

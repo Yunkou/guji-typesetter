@@ -1551,6 +1551,14 @@ name = "guji-engine"
 version = "0.1.0"
 
 [[package]]
+name = "guji-pdf"
+version = "0.1.0"
+dependencies = [
+ "guji-engine",
+ "guji-svg",
+]
+
+[[package]]
 name = "guji-svg"
 version = "0.1.0"
 dependencies = [
@@ -2310,6 +2318,7 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "guji-engine",
+ "guji-pdf",
  "guji-svg",
  "nsh-base",
  "nsh-core",

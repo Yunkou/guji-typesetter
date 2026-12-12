@@ -7,8 +7,8 @@
 //!   [`model::Workspace::set_caret`]）。
 //! - **右侧**：整叶古籍预览（乌丝栏、版心、句读、夹注、改字、侧批 / 眉批 / 脚注、印章），
 //!   文字流只读；印章这类空间元素直接在纸面上点选、落印、拖拽、缩放、调倾角。
-//! - **顶栏（单行）**：左「誊录」+ 样例分段（《心經》/《通鑑・敘》/《通鑑・卷一》），
-//!   中预设分段（刻本 / 批校 / 现代 / 白文），右「印匣」开关 + 唯一主按钮「导出 SVG」。
+//! - **顶栏（单行）**：左「誊录」+ 文件（新建 / 打开 / 保存 / 另存）+ 样例分段（《心經》/《通鑑・敘》/《通鑑・卷一》），
+//!   中预设分段（刻本 / 批校 / 现代 / 白文），右「印匣」开关 + 「导出 SVG」「导出 PDF」。
 //!   切到《通鑑》自动进刻本（朱丝栏白纸楷体、三段式版心、扁平黑鱼尾、空心朱圈、书名 / 专名线），
 //!   仍可切到其余三种预设对照同一文本。
 //! - **案头双栏**：左栏源文本（篇名 · 字符数，可收起 / 展开），右栏微暖灰案头托出纸叶，
@@ -23,11 +23,12 @@
 //! - **可拖分栏**：左栏（源文本）与案头之间有 7pt 的拖拽热区（[`clamp_source_width`]），
 //!   拖动由整个窗口监听移动 / 抬起，甩出热区也不断拖；双击热区恢复默认宽度。
 //! - **快捷键**（编辑器有焦点时让给编辑器）：`Esc` 一次剥一层（手里的印 → 印匣 → 选中的印 → 编辑器失焦）、
-//!   `Delete` / `Backspace` 撤印、`←` `→` `[` `]` 翻叶、`Cmd/Ctrl+E` 导出 SVG。
+//!   `Delete` / `Backspace` 撤印、`←` `→` `[` `]` 翻叶、`Cmd/Ctrl+E` 导出 SVG、`Cmd/Ctrl+Shift+E` 导出 PDF、`Cmd/Ctrl+N/O/S` 新建/打开/保存、`Cmd/Ctrl+Shift+S` 另存、`Cmd/Ctrl+F` 查找、`Cmd/Ctrl+/` 快捷键说明。
 //!
 //! 交互规则都在 [`model::Workspace`]（`cargo test` 钉住），这里只负责把它画到 NSH Canvas、
 //! 把事件翻译成它的方法。排版规则全在 `guji-engine` 里。
 
+mod document;
 mod edit_marks;
 mod icons;
 pub mod model;
@@ -42,10 +43,15 @@ use guji_engine::{Color, DisplayList, Item, StampBlend};
 use model::{EscapeStep, Preset, ROTATE_STEP_DEG, SCALE_STEP, STAMP_BOX, Sample, Workspace};
 use nsh_base::{
     Editor, EditorApi, EditorCommand, EditorDecoration, EditorPosition, EditorSearch,
-    EditorSelection, editor, theme,
+    EditorSelection, alert_dialog, editor, input, theme,
 };
 use nsh_core::canvas::{CanvasTextBaseline, Composite};
 use nsh_core::element::FontAsset;
+use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
+
+type AfterSave = Option<Rc<dyn Fn()>>;
+type SaveFn = Rc<dyn Fn(AfterSave)>;
+type ConfirmFn = Rc<dyn Fn(Rc<dyn Fn()>)>;
 use nsh_core::geometry::{Bounds, bounds, point, size};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
@@ -114,10 +120,28 @@ pub fn source_width(chosen: Option<f32>, main_w: f32) -> f32 {
     clamp_source_width(chosen.unwrap_or(main_w * SOURCE_DEFAULT_RATIO), main_w)
 }
 
+/// 已接线的快捷键说明（帮助面板用；没有的键不写）。
+pub fn shortcut_help_lines() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("⌘/Ctrl+N", "新建空白文稿"),
+        ("⌘/Ctrl+O", "打开文稿"),
+        ("⌘/Ctrl+S", "保存"),
+        ("⌘/Ctrl+Shift+S", "另存为"),
+        ("⌘/Ctrl+E", "导出 SVG"),
+        ("⌘/Ctrl+Shift+E", "导出 PDF"),
+        ("⌘/Ctrl+F", "打开查找栏"),
+        ("⌘/Ctrl+/", "打开快捷键说明"),
+        ("Esc", "放下印 → 关印匣 → 取消选印 → 编辑器失焦"),
+        ("Delete / Backspace", "撤掉选中的印（编辑时不抢）"),
+        ("→ 或 ]", "下一叶（编辑时不抢）"),
+        ("← 或 [", "上一叶（编辑时不抢）"),
+    ]
+}
+
 /// 视口自适应：案头（右栏）可用的宽高 → 纸面缩放。
-/// 纸叶连同下方翻叶条一起算高度，四周只留 [`DESK_PAD_X`] / [`DESK_PAD_Y`] 的边距；
-/// 印匣面板、印章检视条只在真的打开时才占高度（`panels_y`，含它们与相邻内容的间距），
-/// 没打开时不再预留。专注预览的「展开源码」浮在左上角，不占高度。
+/// 纸叶连同下方翻叶条一起算高度，四周只留 [`DESK_PAD_X`] / [`DESK_PAD_Y`] 的边距。
+/// `panels_y` 留给其它占高元素；印匣与印章检视条改为在案头里滚动，不再从纸叶可用高度扣除，
+/// 矮窗口开着两栏时纸叶仍留在视野里。专注预览的「展开源码」浮在左上角，不占高度。
 /// 还没量到案头（`avail_*` 为 0，首帧）就回退到 [`display_scale`] 的默认窗口缩放。
 pub fn fit_scale(avail_w: f32, avail_h: f32, paper_w: f32, paper_h: f32, panels_y: f32) -> f32 {
     if avail_w <= 0.0 || avail_h <= 0.0 {
@@ -337,6 +361,43 @@ fn tool_btn(label: &str, tip: &str, icon: ImageAsset) -> View {
         )
 }
 
+/// 编辑工具栏上的一枚：只有图标，名字与说明放在无障碍标签和悬停提示里。
+fn tool_icon_btn(label: &str, tip: &str, icon: ImageAsset) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .w(px(TOOL_ICON_PX))
+        .h(px(24.0))
+        .flex_shrink_0()
+        .rounded(px(RADIUS_CHIP))
+        .cursor_pointer()
+        .hover(|s| s.bg(TRACK))
+        .active(|s| s.bg(SOFT_HOVER))
+        .label(label.to_owned())
+        .tooltip(
+            text(format!("{label} · {tip}"))
+                .text_size(px(TEXT_META))
+                .font_family(SERIF.family),
+        )
+        .child(icons::ui_icon(
+            icon,
+            14.0,
+            AdaptiveColor::rgb(INK, 0xe8e2d8),
+        ))
+}
+
+/// 编辑工具栏图标按钮的宽度。
+const TOOL_ICON_PX: f32 = 24.0;
+
+/// 在 `text` 里数 `query` 出现几次（不重叠；编辑器查找默认不分大小写）。
+pub fn find_count(text: &str, query: &str) -> usize {
+    if query.is_empty() {
+        return 0;
+    }
+    text.to_lowercase().matches(&query.to_lowercase()).count()
+}
+
 fn tool_sep() -> View {
     view().w(px(1.0)).h(px(14.0)).bg(PAPER_EDGE).mx_1()
 }
@@ -344,7 +405,8 @@ fn tool_sep() -> View {
 /// 源文本栏的篇名行：篇名 · 字符数。
 pub fn source_meta(w: &Workspace) -> String {
     let chars = w.source().chars().filter(|c| !c.is_whitespace()).count();
-    format!("{} · {chars} 字符", w.current_sample().title())
+    let dirty = if w.is_dirty() { " · 未保存" } else { "" };
+    format!("{} · {chars} 字符{dirty}", w.document_title())
 }
 
 /// 导出完成后的底栏短反馈。
@@ -393,8 +455,11 @@ pub fn App() -> impl IntoElement {
     let edit_mode = signal(EditMode::Source);
     // `set_value` 整篇替换会把装饰随编辑挪走；替换之后加一，让装饰按新文本重新算。
     let deco_rev = signal(0u32);
-    // 工具栏「查找」：有选区时用选区作查询，再 FindNext；无选区时在已有查询上继续找。
+    // 查找栏：点「查找」或 ⌘F 打开；有选区时用选区作查询。输入框里可直接打查询词。
     let find_query = signal(String::new());
+    let find_open = signal(false);
+    let help_open = signal(false);
+    let find_input = element_ref();
     let rich = signal(RichView::from_source(
         &ws.with_untracked(|w| w.source().to_owned()),
     ));
@@ -432,30 +497,12 @@ pub fn App() -> impl IntoElement {
     // 案头（右栏）量到的可用宽高；首帧还没量到时为 (0, 0)，纸面先按默认窗口缩放
     let desk_size = signal((0.0_f32, 0.0_f32));
     // 案头里只在打开时才出现的两块（印匣面板、印章检视条）各自量到的高度
-    let tray_h = signal(0.0_f32);
-    let inspector_h = signal(0.0_f32);
     // 纸面缩放随案头视口与「收起源码」而变：渲染里跟踪，事件里读当前值
     // 打开着的面板占掉的高度（各块高度 + 与纸叶之间的 LEAF_GAP_Y 间距）
-    let panels_rx = move || {
-        let mut y = 0.0;
-        if tray.get() {
-            y += tray_h.get() + LEAF_GAP_Y;
-        }
-        if ws.with(|w| w.selected().is_some()) {
-            y += inspector_h.get() + LEAF_GAP_Y;
-        }
-        y
-    };
-    let panels_now = move || {
-        let mut y = 0.0;
-        if tray.get_untracked() {
-            y += tray_h.get_untracked() + LEAF_GAP_Y;
-        }
-        if ws.with_untracked(|w| w.selected().is_some()) {
-            y += inspector_h.get_untracked() + LEAF_GAP_Y;
-        }
-        y
-    };
+    // 印匣 / 检视条在案头 scroll 里占位，但不从纸叶可用高度里扣除，
+    // 否则矮窗口（约 600pt）两栏同开时纸叶会被挤出视野。
+    let panels_rx = move || 0.0_f32;
+    let panels_now = move || 0.0_f32;
     let scale_rx = move || {
         let (w, h) = desk_size.get();
         fit_scale(w, h, paper_w, paper_h, panels_rx())
@@ -468,22 +515,15 @@ pub fn App() -> impl IntoElement {
     // 左侧源文本编辑器的 API：切样例时换文本，右 → 左时挪光标、滚动、聚焦
     let ed = component_ref::<Editor>();
 
-    // ── 顶栏：左 品牌 + 样例分段；中 预设分段；右 印匣开关 + 主按钮 ──
-    let samples = segment_track().children(Sample::ALL.map(move |sample| {
-        segment_item_icon(sample.label(), Some(icons::SAMPLE), move || {
-            ws.with(|w| w.current_sample() == sample)
-        })
-        .on_press(move || {
-            if ws.with_untracked(|w| w.current_sample() == sample) {
-                return;
-            }
-            ws.update(|w| w.open_sample(sample));
-            status.set(String::new());
-            let view = RichView::from_source(sample.source());
+    // 把工作区源文本同步进编辑器与富文本视图。
+    let sync_editor: Rc<dyn Fn()> = Rc::new({
+        move || {
+            let source = ws.with_untracked(|w| w.source().to_owned());
+            let view = RichView::from_source(&source);
             rich.set(view.clone());
             if let Some(api) = ed.api::<EditorApi>() {
                 let text = match edit_mode.get_untracked() {
-                    EditMode::Source => sample.source().to_owned(),
+                    EditMode::Source => source,
                     EditMode::Rich => view.display.clone(),
                 };
                 api.set_value(text);
@@ -491,7 +531,194 @@ pub fn App() -> impl IntoElement {
                 api.set_selections(vec![EditorSelection::caret(EditorPosition::new(0, 0))]);
                 api.scroll_to_line(0);
             }
-        })
+        }
+    });
+
+    // 另存：系统保存对话框 → 写出源文本 + 侧车 overlays。
+    let run_save_as: SaveFn = Rc::new({
+        let sync_editor = sync_editor.clone();
+        move |after: AfterSave| {
+            let name = ws.with_untracked(|w| w.suggested_file_name());
+            let sync_editor = sync_editor.clone();
+            let picked = pick_save_path(
+                SaveDialog::new()
+                    .title("另存为")
+                    .file_name(name)
+                    .filter(FileFilter::new("誊录源文本", ["txt"]))
+                    .button_label("保存"),
+            );
+            spawn(async move {
+                match picked.await {
+                    Ok(Some(path)) => {
+                        let mut result = Err("未执行保存".into());
+                        ws.update(|w| result = w.save_as(&path));
+                        match result {
+                            Ok(path) => {
+                                status.set(format!("已保存 {}", path.display()));
+                                sync_editor();
+                                if let Some(after) = after {
+                                    after();
+                                }
+                            }
+                            Err(e) => status.set(format!("保存失败：{e}")),
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => status.set(format!("保存对话框失败：{e}")),
+                }
+            });
+        }
+    });
+
+    // 保存：有路径直接写；否则另存。
+    let run_save: SaveFn = Rc::new({
+        let run_save_as = run_save_as.clone();
+        move |after: AfterSave| {
+            let need_as = ws.with_untracked(|w| w.source_path().is_none());
+            if need_as {
+                run_save_as(after);
+                return;
+            }
+            let mut result = Err("未执行保存".into());
+            ws.update(|w| result = w.save());
+            match result {
+                Ok(Some(path)) => {
+                    status.set(format!("已保存 {}", path.display()));
+                    if let Some(after) = after {
+                        after();
+                    }
+                }
+                Ok(None) => run_save_as(after),
+                Err(e) => status.set(format!("保存失败：{e}")),
+            }
+        }
+    });
+
+    // 有未保存修改时询问：保存 / 不保存 / 取消。
+    let confirm_discard: ConfirmFn = Rc::new({
+        let run_save = run_save.clone();
+        move |action: Rc<dyn Fn()>| {
+            if !ws.with_untracked(|w| w.is_dirty()) {
+                action();
+                return;
+            }
+            let run_save = run_save.clone();
+            let answer = alert_dialog()
+                .title("有未保存的修改")
+                .description("保存后再继续？未保存的修改将丢失。")
+                .action("save", "保存")
+                .destructive("discard", "不保存")
+                .cancel("cancel", "取消")
+                .show();
+            spawn(async move {
+                match answer.await {
+                    Ok(r) if r.action.as_deref() == Some("save") => {
+                        run_save(Some(action));
+                    }
+                    Ok(r) if r.action.as_deref() == Some("discard") => {
+                        action();
+                    }
+                    _ => {}
+                }
+            });
+        }
+    });
+
+    let do_new: Rc<dyn Fn()> = Rc::new({
+        let sync_editor = sync_editor.clone();
+        let confirm_discard = confirm_discard.clone();
+        move || {
+            let go = Rc::new({
+                let sync_editor = sync_editor.clone();
+                move || {
+                    ws.update(|w| w.new_blank());
+                    status.set("已新建空白文稿".into());
+                    sync_editor();
+                }
+            }) as Rc<dyn Fn()>;
+            confirm_discard(go);
+        }
+    });
+
+    let do_open: Rc<dyn Fn()> = Rc::new({
+        let sync_editor = sync_editor.clone();
+        let confirm_discard = confirm_discard.clone();
+        move || {
+            let go = Rc::new({
+                let sync_editor = sync_editor.clone();
+                move || {
+                    let picked = pick_paths(
+                        OpenDialog::files()
+                            .title("打开誊录文稿")
+                            .filter(FileFilter::new("誊录源文本", ["txt"]))
+                            .filter(FileFilter::new("誊录侧车", ["json"]))
+                            .button_label("打开"),
+                    );
+                    let sync_editor = sync_editor.clone();
+                    spawn(async move {
+                        match picked.await {
+                            Ok(Some(paths)) => {
+                                let Some(path) = paths.into_iter().next() else {
+                                    return;
+                                };
+                                let mut result = Err("未执行打开".into());
+                                ws.update(|w| result = w.load_path(&path));
+                                match result {
+                                    Ok(()) => {
+                                        status.set(format!("已打开 {}", path.display()));
+                                        sync_editor();
+                                    }
+                                    Err(e) => status.set(format!("打开失败：{e}")),
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => status.set(format!("打开对话框失败：{e}")),
+                        }
+                    });
+                }
+            }) as Rc<dyn Fn()>;
+            confirm_discard(go);
+        }
+    });
+
+    let do_save: Rc<dyn Fn()> = Rc::new({
+        let run_save = run_save.clone();
+        move || run_save(None)
+    });
+    let do_save_as: Rc<dyn Fn()> = Rc::new({
+        let run_save_as = run_save_as.clone();
+        move || run_save_as(None)
+    });
+
+    // ── 顶栏：左 品牌 + 文件 + 样例分段；中 预设分段；右 印匣开关 + 主按钮 ──
+    let samples = segment_track().children(Sample::ALL.map({
+        let confirm_discard = confirm_discard.clone();
+        let sync_editor = sync_editor.clone();
+        move |sample| {
+            let confirm_discard = confirm_discard.clone();
+            let sync_editor = sync_editor.clone();
+            segment_item_icon(sample.label(), Some(icons::SAMPLE), move || {
+                ws.with(|w| w.is_showing_sample(sample))
+            })
+            .on_press({
+                let confirm_discard = confirm_discard.clone();
+                let sync_editor = sync_editor.clone();
+                move || {
+                    if ws.with_untracked(|w| w.is_showing_sample(sample)) {
+                        return;
+                    }
+                    let go = Rc::new({
+                        let sync_editor = sync_editor.clone();
+                        move || {
+                            ws.update(|w| w.open_sample(sample));
+                            status.set(String::new());
+                            sync_editor();
+                        }
+                    }) as Rc<dyn Fn()>;
+                    confirm_discard(go);
+                }
+            })
+        }
     }));
 
     let presets = segment_track().children(Preset::ALL.map(move |preset| {
@@ -557,6 +784,11 @@ pub fn App() -> impl IntoElement {
         let result = ws.with_untracked(|w| w.export_all(&dir));
         status.set(export_note(&result, &dir));
     };
+    let export_pdf_now = move || {
+        let dir = export_dir();
+        let result = ws.with_untracked(|w| w.export_pdfs(&dir));
+        status.set(export_note(&result, &dir));
+    };
     let export = view()
         .flex_row()
         .items_center()
@@ -568,6 +800,12 @@ pub fn App() -> impl IntoElement {
         .bg(VERMILION_FILL)
         .hover(|s| s.bg(VERMILION_HOVER))
         .active(|s| s.bg(VERMILION_PRESS))
+        .label("导出 SVG")
+        .tooltip(
+            text("导出 SVG · 每个预设每叶一份")
+                .text_size(px(TEXT_META))
+                .font_family(SERIF.family),
+        )
         .child(icons::ui_icon(
             icons::EXPORT,
             13.0,
@@ -581,9 +819,44 @@ pub fn App() -> impl IntoElement {
                 .text_color(rgb(0xffffff)),
         )
         .on_press(export_now);
+    let export_pdf = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_3()
+        .py_1()
+        .rounded(px(RADIUS_PANEL))
+        .cursor_pointer()
+        .border_1()
+        .border_color(VERMILION_FILL)
+        .hover(|s| s.bg(SOFT_HOVER))
+        .active(|s| s.bg(TRACK))
+        .label("导出 PDF")
+        .tooltip(
+            text("导出 PDF · 每个预设一份多页")
+                .text_size(px(TEXT_META))
+                .font_family(SERIF.family),
+        )
+        .child(icons::ui_icon(
+            icons::EXPORT_PDF,
+            13.0,
+            AdaptiveColor::rgb(VERMILION, VERMILION),
+        ))
+        .child(
+            text("导出 PDF")
+                .text_size(px(TEXT_UI))
+                .font_family(SERIF.family)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(VERMILION)),
+        )
+        .on_press(export_pdf_now);
+
+    let help_btn = tool_icon_btn("快捷键", "列出已接线的快捷键", icons::HELP)
+        .on_press(move || help_open.set(!help_open.get_untracked()));
 
     let header = view()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap_4()
@@ -610,9 +883,43 @@ pub fn App() -> impl IntoElement {
                                 .flex_shrink_0(),
                         )
                         .child(
-                            text("誊录")
-                                .font_family(SERIF.family)
-                                .text_size(px(TEXT_BRAND)),
+                            text(move || {
+                                if ws.with(|w| w.is_dirty()) {
+                                    "誊录 ·"
+                                } else {
+                                    "誊录"
+                                }
+                            })
+                            .font_family(SERIF.family)
+                            .text_size(px(TEXT_BRAND)),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(tool_btn("新建", "空白文稿", icons::FILE_NEW).on_press({
+                            let f = do_new.clone();
+                            move || f()
+                        }))
+                        .child(
+                            tool_btn("打开", "打开源文本或侧车", icons::FILE_OPEN).on_press({
+                                let f = do_open.clone();
+                                move || f()
+                            }),
+                        )
+                        .child(
+                            tool_btn("保存", "保存到当前文件", icons::FILE_SAVE).on_press({
+                                let f = do_save.clone();
+                                move || f()
+                            }),
+                        )
+                        .child(
+                            tool_btn("另存", "另存为新文件", icons::FILE_SAVE_AS).on_press({
+                                let f = do_save_as.clone();
+                                move || f()
+                            }),
                         ),
                 )
                 .child(samples),
@@ -623,9 +930,55 @@ pub fn App() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_2()
+                .flex_shrink_0()
                 .child(tray_toggle)
-                .child(export),
+                .child(export)
+                .child(export_pdf)
+                .child(help_btn),
         );
+
+    // 查找：编辑器里显示的文本（源码或富文本投影）
+    let editor_text = move || {
+        if edit_mode.get_untracked() == EditMode::Rich {
+            rich.with_untracked(|v| v.display.clone())
+        } else {
+            ws.with_untracked(|w| w.source().to_owned())
+        }
+    };
+    let find_next = move || {
+        if find_query.with_untracked(|q| q.is_empty()) {
+            return;
+        }
+        if let Some(api) = ed.api::<EditorApi>() {
+            api.run(EditorCommand::FindNext);
+        }
+    };
+    let find_prev = move || {
+        if find_query.with_untracked(|q| q.is_empty()) {
+            return;
+        }
+        if let Some(api) = ed.api::<EditorApi>() {
+            api.run(EditorCommand::FindPrevious);
+        }
+    };
+    let close_find = move || {
+        find_open.set(false);
+        find_query.set(String::new());
+        if let Some(api) = ed.api::<EditorApi>() {
+            api.focus();
+        }
+    };
+    // 打开查找栏；编辑器里有选区就拿它当查询（保留原来的「选区即查询」）
+    let open_find = move || {
+        if let Some(api) = ed.api::<EditorApi>() {
+            let selected = api.selected_text();
+            if !selected.is_empty() && !selected.contains('\n') {
+                find_query.set(selected);
+            }
+        }
+        find_open.set(true);
+        find_input.focus();
+    };
 
     // 把选区 / 当前行变成源文本标记，再刷新编辑器与预览（富文本坐标先映回源码）。
     let apply_mark_op = move |op: MarkOp| {
@@ -754,20 +1107,25 @@ pub fn App() -> impl IntoElement {
                     if let Some(sel) = selections.last() {
                         match edit_mode.get_untracked() {
                             EditMode::Source => {
-                                ws.update(|w| w.set_caret(sel.head.line, sel.head.column));
+                                ws.update(|w| {
+                                    w.set_selection(
+                                        (sel.anchor.line, sel.anchor.column),
+                                        (sel.head.line, sel.head.column),
+                                    )
+                                });
                             }
                             EditMode::Rich => {
                                 let view = rich.get_untracked();
-                                let disp_off = model::position_to_offset(
-                                    &view.display,
-                                    sel.head.line,
-                                    sel.head.column,
-                                );
-                                let src_off = view.display_offset_to_source(disp_off);
+                                let to_src_off = |line: u32, column: u32| {
+                                    let d = model::position_to_offset(&view.display, line, column);
+                                    view.display_offset_to_source(d)
+                                };
+                                let anchor_off = to_src_off(sel.anchor.line, sel.anchor.column);
+                                let head_off = to_src_off(sel.head.line, sel.head.column);
                                 ws.update(|w| {
-                                    let (line, column) =
-                                        model::offset_to_position(w.source(), src_off);
-                                    w.set_caret(line, column);
+                                    let a = model::offset_to_position(w.source(), anchor_off);
+                                    let h = model::offset_to_position(w.source(), head_off);
+                                    w.set_selection(a, h);
                                 });
                             }
                         }
@@ -850,103 +1208,209 @@ pub fn App() -> impl IntoElement {
                         ),
                 )
                 .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
+                    scroll()
+                        .horizontal()
+                        .scrollbar(false)
+                        .w_full()
+                        .flex_shrink_0()
                         .border_b_1()
                         .border_color(move || theme().border)
                         .bg(move || theme().background)
-                        .child(tool_btn("撤销", "撤销上一步编辑", icons::UNDO).on_press(
-                            move || {
-                                if let Some(api) = ed.api::<EditorApi>() {
-                                    api.run(EditorCommand::Undo);
-                                    api.focus();
-                                }
-                            },
-                        ))
-                        .child(tool_btn("重做", "重做已撤销的编辑", icons::REDO).on_press(
-                            move || {
-                                if let Some(api) = ed.api::<EditorApi>() {
-                                    api.run(EditorCommand::Redo);
-                                    api.focus();
-                                }
-                            },
-                        ))
+                        .test_id("edit-toolbar")
                         .child(
-                            tool_btn("查找", "用选区查找下一处；无选区则继续", icons::FIND)
-                                .on_press(move || {
-                                    if let Some(api) = ed.api::<EditorApi>() {
-                                        let selected = api.selected_text();
-                                        if !selected.is_empty() {
-                                            find_query.set(selected);
-                                        }
-                                        if find_query.with_untracked(|q| !q.is_empty()) {
-                                            api.run(EditorCommand::FindNext);
-                                        }
-                                        api.focus();
-                                    }
-                                }),
-                        )
-                        .child(tool_sep())
-                        .child(
-                            tool_btn("篇题", "整行写成 # 篇题", icons::HEADING)
-                                .on_press(move || apply_mark_op(MarkOp::Heading)),
-                        )
-                        .child(
-                            tool_btn("二级", "整行写成 ## 二级篇题", icons::SUBHEADING)
-                                .on_press(move || apply_mark_op(MarkOp::Subheading)),
-                        )
-                        .child(
-                            tool_btn("落款", "整行写成 > 落款", icons::COLOPHON)
-                                .on_press(move || apply_mark_op(MarkOp::Colophon)),
-                        )
-                        .child(
-                            tool_btn("注释", "整行写成 % 注释", icons::COMMENT)
-                                .on_press(move || apply_mark_op(MarkOp::Comment)),
-                        )
-                        .child(tool_sep())
-                        .child(
-                            tool_btn("夹注", "把选区包成 {{小字}}", icons::JIAZHU)
-                                .on_press(move || apply_mark_op(MarkOp::Jiazhu)),
-                        )
-                        .child(
-                            tool_btn("校改", "把选区写成 [原>改]", icons::REVISION)
-                                .on_press(move || apply_mark_op(MarkOp::Revision)),
-                        )
-                        .child(
-                            tool_btn("增补", "写成 [>增]", icons::ADDITION)
-                                .on_press(move || apply_mark_op(MarkOp::Addition)),
-                        )
-                        .child(
-                            tool_btn("删除", "写成 [删>]", icons::DELETION)
-                                .on_press(move || apply_mark_op(MarkOp::Deletion)),
-                        )
-                        .child(tool_sep())
-                        .child(
-                            tool_btn("侧批", "在选区后插入 {侧:}", icons::SIDE_NOTE)
-                                .on_press(move || apply_mark_op(MarkOp::SideNote)),
-                        )
-                        .child(
-                            tool_btn("眉批", "在选区后插入 {眉N:}", icons::HEAD_NOTE)
-                                .on_press(move || apply_mark_op(MarkOp::HeadNote)),
-                        )
-                        .child(
-                            tool_btn("脚注", "在选区后插入 {脚N:}", icons::FOOT_NOTE)
-                                .on_press(move || apply_mark_op(MarkOp::FootNote)),
-                        )
-                        .child(
-                            tool_btn("专名", "把选区包成 _专名_", icons::PROPER_NAME)
-                                .on_press(move || apply_mark_op(MarkOp::ProperName)),
-                        )
-                        .child(
-                            tool_btn("书名", "把选区包成 《书名》", icons::BOOK_TITLE)
-                                .on_press(move || apply_mark_op(MarkOp::BookTitle)),
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(1.0))
+                                .px_1()
+                                .py_1()
+                                .child(
+                                    tool_icon_btn("撤销", "撤销上一步编辑", icons::UNDO).on_press(
+                                        move || {
+                                            if let Some(api) = ed.api::<EditorApi>() {
+                                                api.run(EditorCommand::Undo);
+                                                api.focus();
+                                            }
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    tool_icon_btn("重做", "重做已撤销的编辑", icons::REDO)
+                                        .on_press(move || {
+                                            if let Some(api) = ed.api::<EditorApi>() {
+                                                api.run(EditorCommand::Redo);
+                                                api.focus();
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    tool_icon_btn(
+                                        "查找",
+                                        "打开查找栏；有选区时用选区作查询",
+                                        icons::FIND,
+                                    )
+                                    .on_press(open_find),
+                                )
+                                .child(tool_sep())
+                                .child(
+                                    tool_icon_btn("篇题", "整行写成 # 篇题", icons::HEADING)
+                                        .on_press(move || apply_mark_op(MarkOp::Heading)),
+                                )
+                                .child(
+                                    tool_icon_btn(
+                                        "二级",
+                                        "整行写成 ## 二级篇题",
+                                        icons::SUBHEADING,
+                                    )
+                                    .on_press(move || apply_mark_op(MarkOp::Subheading)),
+                                )
+                                .child(
+                                    tool_icon_btn("落款", "整行写成 > 落款", icons::COLOPHON)
+                                        .on_press(move || apply_mark_op(MarkOp::Colophon)),
+                                )
+                                .child(
+                                    tool_icon_btn("注释", "整行写成 % 注释", icons::COMMENT)
+                                        .on_press(move || apply_mark_op(MarkOp::Comment)),
+                                )
+                                .child(tool_sep())
+                                .child(
+                                    tool_icon_btn(
+                                        "夹注",
+                                        "把选区包成 {{…}}；无选区只插 {{}}",
+                                        icons::JIAZHU,
+                                    )
+                                    .on_press(move || apply_mark_op(MarkOp::Jiazhu)),
+                                )
+                                .child(
+                                    tool_icon_btn(
+                                        "校改",
+                                        "把选区写成 [原>改]；无选区只插 [>]",
+                                        icons::REVISION,
+                                    )
+                                    .on_press(move || apply_mark_op(MarkOp::Revision)),
+                                )
+                                .child(
+                                    tool_icon_btn(
+                                        "增补",
+                                        "写成 [>…]；无选区只插 [>]",
+                                        icons::ADDITION,
+                                    )
+                                    .on_press(move || apply_mark_op(MarkOp::Addition)),
+                                )
+                                .child(
+                                    tool_icon_btn(
+                                        "删除",
+                                        "写成 […>]；无选区只插 [>]",
+                                        icons::DELETION,
+                                    )
+                                    .on_press(move || apply_mark_op(MarkOp::Deletion)),
+                                )
+                                .child(tool_sep())
+                                .child(
+                                    tool_icon_btn("侧批", "在选区后插入 {侧:}", icons::SIDE_NOTE)
+                                        .on_press(move || apply_mark_op(MarkOp::SideNote)),
+                                )
+                                .child(
+                                    tool_icon_btn("眉批", "在选区后插入 {眉N:}", icons::HEAD_NOTE)
+                                        .on_press(move || apply_mark_op(MarkOp::HeadNote)),
+                                )
+                                .child(
+                                    tool_icon_btn("脚注", "在选区后插入 {脚N:}", icons::FOOT_NOTE)
+                                        .on_press(move || apply_mark_op(MarkOp::FootNote)),
+                                )
+                                .child(
+                                    tool_icon_btn(
+                                        "专名",
+                                        "把选区包成 _…_；无选区只插 __",
+                                        icons::PROPER_NAME,
+                                    )
+                                    .on_press(move || apply_mark_op(MarkOp::ProperName)),
+                                )
+                                .child(
+                                    tool_icon_btn(
+                                        "书名",
+                                        "把选区包成 《…》；无选区只插 《》",
+                                        icons::BOOK_TITLE,
+                                    )
+                                    .on_press(move || apply_mark_op(MarkOp::BookTitle)),
+                                ),
                         ),
                 )
+                .child(when(
+                    move || find_open.get(),
+                    move || {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .flex_shrink_0()
+                            .border_b_1()
+                            .border_color(move || theme().border)
+                            .bg(move || theme().background)
+                            .test_id("find-bar")
+                            .child(icons::ui_icon(
+                                icons::FIND,
+                                13.0,
+                                AdaptiveColor::rgb(INK, 0xe8e2d8),
+                            ))
+                            .child(
+                                input()
+                                    .element_ref(&find_input)
+                                    .test_id("find-input")
+                                    .flex_1()
+                                    .min_w(px(60.0))
+                                    .h(px(24.0))
+                                    .px_2()
+                                    .rounded(px(RADIUS_CHIP))
+                                    .border_1()
+                                    .border_color(move || theme().border)
+                                    .text_size(px(TEXT_UI))
+                                    .font_family(SERIF.family)
+                                    .placeholder("查找")
+                                    .label("查找内容")
+                                    .value(move || find_query.get())
+                                    .on_change(move |q: &str| find_query.set(q.to_owned()))
+                                    .on_submit(move |_: &str| find_next()),
+                            )
+                            .child(
+                                text(move || {
+                                    let q = find_query.get();
+                                    if q.is_empty() {
+                                        return String::new();
+                                    }
+                                    let text = if edit_mode.get() == EditMode::Rich {
+                                        rich.with(|v| v.display.clone())
+                                    } else {
+                                        ws.with(|w| w.source().to_owned())
+                                    };
+                                    let n = find_count(&text, &q);
+                                    if n == 0 {
+                                        "无结果".to_owned()
+                                    } else {
+                                        format!("{n} 处")
+                                    }
+                                })
+                                .text_size(px(TEXT_META))
+                                .font_family(SERIF.family)
+                                .text_color(move || theme().muted_foreground)
+                                .flex_shrink_0(),
+                            )
+                            .child(
+                                tool_icon_btn("上一处", "查找上一处", icons::LEAF_PREV)
+                                    .on_press(find_prev),
+                            )
+                            .child(
+                                tool_icon_btn("下一处", "查找下一处", icons::LEAF_NEXT)
+                                    .on_press(find_next),
+                            )
+                            .child(
+                                tool_icon_btn("关闭查找", "关闭查找栏", icons::DESELECT)
+                                    .on_press(close_find),
+                            )
+                    },
+                ))
                 .child(
                     view()
                         .test_id("source")
@@ -985,12 +1449,6 @@ pub fn App() -> impl IntoElement {
                 .py_2()
                 .mt_3()
                 .flex_shrink_0()
-                .on_layout(move |b: &Bounds<Points>| {
-                    let h = b.size.height.0;
-                    if tray_h.with_untracked(|v| (v - h).abs() > 0.5) {
-                        tray_h.set(h);
-                    }
-                })
                 .rounded(px(RADIUS_PANEL))
                 .border_1()
                 .border_color(PAPER_EDGE)
@@ -1184,12 +1642,6 @@ pub fn App() -> impl IntoElement {
                 .py_2()
                 .mt_3()
                 .flex_shrink_0()
-                .on_layout(move |b: &Bounds<Points>| {
-                    let h = b.size.height.0;
-                    if inspector_h.with_untracked(|v| (v - h).abs() > 0.5) {
-                        inspector_h.set(h);
-                    }
-                })
                 .rounded(px(RADIUS_PANEL))
                 .border_1()
                 .border_color(PAPER_EDGE)
@@ -1285,9 +1737,15 @@ pub fn App() -> impl IntoElement {
                     }
                 })
                 .child(tray_panel)
-                // 纸叶上下各一块弹性空白，平分剩余高度：纸叶 + 翻叶条在案头里垂直居中；
-                // 放不下时缩到 0，案头照旧可以滚动。点它们 = 点案头空白。
-                .child(view().w_full().flex_1().min_h(px(0.0)))
+                // 纸叶上下各一块弹性空白，平分剩余高度：纸叶 + 翻叶条在案头里垂直居中。
+                // 矮窗 + 印匣/检视条同开时仍留一条可点的空白（min 16），案头可滚动。
+                .child(
+                    view()
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(16.0))
+                        .test_id("desk-blank-top"),
+                )
                 // 纸叶与它下方的翻叶条是一组
                 .child(
                     view()
@@ -1302,7 +1760,7 @@ pub fn App() -> impl IntoElement {
                     view()
                         .w_full()
                         .flex_1()
-                        .min_h(px(0.0))
+                        .min_h(px(16.0))
                         .test_id("desk-blank"),
                 )
                 .child(inspector)
@@ -1332,6 +1790,71 @@ pub fn App() -> impl IntoElement {
         },
     );
     on_key("mod+e", move |_| export_now());
+    on_key("mod+shift+e", move |_| export_pdf_now());
+    on_key("mod+f", move |_| open_find());
+    on_key("mod+/", move |_| help_open.set(!help_open.get_untracked()));
+    {
+        let f = do_new.clone();
+        on_key_with(
+            "mod+n",
+            KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            },
+            move |_| f(),
+        );
+    }
+    {
+        let f = do_open.clone();
+        on_key_with(
+            "mod+o",
+            KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            },
+            move |_| f(),
+        );
+    }
+    {
+        let f = do_save.clone();
+        on_key_with(
+            "mod+s",
+            KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            },
+            move |_| f(),
+        );
+    }
+    {
+        let f = do_save_as.clone();
+        on_key_with(
+            "mod+shift+s",
+            KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            },
+            move |_| f(),
+        );
+    }
+
+    // 关窗前：有未保存修改就拦住，问清再关。
+    {
+        use nsh_core::desktop::WindowAttributes;
+        use nsh_core::element::desktop::main_window;
+        let mut attrs = WindowAttributes::default();
+        attrs.close_on_press = Some(false);
+        main_window().set(attrs);
+        let confirm_discard = confirm_discard.clone();
+        main_window().on_close_press(move |_| {
+            let go = Rc::new(|| {
+                use nsh_core::element::desktop::main_window;
+                main_window().close();
+            }) as Rc<dyn Fn()>;
+            confirm_discard(go);
+        });
+    }
+
     let not_editing = KeyOptions {
         when: When::NotEditing,
         ..KeyOptions::default()
@@ -1349,6 +1872,74 @@ pub fn App() -> impl IntoElement {
     for key in ["left", "["] {
         on_key_with(key, not_editing, move |_| ws.update(|w| w.prev_leaf()));
     }
+
+    let help_panel = when(
+        move || help_open.get(),
+        move || {
+            view()
+                .absolute()
+                .inset_0()
+                .z_index(40)
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .bg(AdaptiveColor::rgb(0x1c1a17, 0x000000).opacity(0.45))
+                .on_press(move || help_open.set(false))
+                .child(
+                    view()
+                        .flex_col()
+                        .gap_3()
+                        .px_4()
+                        .py_3()
+                        .w(px(440.0))
+                        .rounded(px(RADIUS_PANEL))
+                        .border_1()
+                        .border_color(PAPER_EDGE)
+                        .bg(move || theme().background)
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    text("快捷键")
+                                        .font_family(SERIF.family)
+                                        .text_size(px(TEXT_BRAND)),
+                                )
+                                .child(
+                                    ghost_icon(
+                                        "关闭快捷键说明",
+                                        Some((icons::DESELECT, AdaptiveColor::rgb(INK, 0xe8e2d8))),
+                                    )
+                                    .on_press(move || help_open.set(false)),
+                                ),
+                        )
+                        .children(
+                            shortcut_help_lines()
+                                .iter()
+                                .map(|(key, desc)| {
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_4()
+                                        .child(
+                                            text(*key)
+                                                .text_size(px(TEXT_UI))
+                                                .font_family(SERIF.family)
+                                                .font_weight(FontWeight::MEDIUM),
+                                        )
+                                        .child(
+                                            text(*desc)
+                                                .text_size(px(TEXT_META))
+                                                .text_color(move || theme().muted_foreground),
+                                        )
+                                })
+                                .collect::<Vec<_>>(),
+                        ),
+                )
+        },
+    );
 
     // ── 底栏：左 报错优先的双向定位；右 版式 · 叶数 · 印数 + 操作反馈 ──
     let footer = view()
@@ -1418,6 +2009,7 @@ pub fn App() -> impl IntoElement {
                 .child(desk),
         )
         .child(footer)
+        .child(help_panel)
 }
 
 /// 底栏左侧：报错优先，否则双向定位。
@@ -1505,8 +2097,8 @@ fn paint(w: &Workspace, uris: &BTreeMap<String, String>, scale: f32) -> Painter 
     let Some(page) = w.layout().pages.get(w.leaf()) else {
         return painter;
     };
-    // 双向定位的高亮底框画在字下面
-    if let Some(spot) = w.highlight() {
+    // 双向定位的高亮底框画在字下面（选区覆盖到的每个字格）
+    for spot in w.highlights() {
         let r = spot.bounds;
         // 字格右上角在版框坐标里是 (x, y)、向左延伸；纸面上取左上角
         let (x, y) = w.to_paper(guji_engine::Point {
@@ -1731,7 +2323,7 @@ mod tests {
         w.open_sample(Sample::TongjianXu);
         assert!(source_meta(&w).starts_with("通鑑紀事本末敘 · "));
         w.set_source("a b\nc");
-        assert_eq!(source_meta(&w), "通鑑紀事本末敘 · 3 字符");
+        assert_eq!(source_meta(&w), "通鑑紀事本末敘 · 3 字符 · 未保存");
     }
 
     #[test]
@@ -1812,14 +2404,18 @@ mod tests {
     }
 
     #[test]
-    fn open_panels_take_their_own_height_and_shrink_the_paper() {
+    fn short_window_keeps_paper_visible_without_panel_height_tax() {
         let (paper_w, paper_h) = Workspace::sample().paper_size();
-        let plain = fit_scale(785.0, 726.0, paper_w, paper_h, 0.0);
-        let panels = 56.0 + LEAF_GAP_Y;
-        let with_panels = fit_scale(785.0, 726.0, paper_w, paper_h, panels);
-        assert!(with_panels < plain);
-        // 面板打开时，纸叶 + 翻叶条 + 面板仍放得进案头
-        assert!(paper_h * with_panels + LEAF_CHROME_Y + panels <= 726.0 + 1e-3);
+        // 案头约 520pt 高（总窗约 600 扣顶栏底栏）：纸叶仍按可用高缩放，且不低于地板
+        let short = fit_scale(785.0, 520.0, paper_w, paper_h, 0.0);
+        assert!(short >= FIT_MIN);
+        assert!(paper_h * short + LEAF_CHROME_Y <= 520.0 + 1e-3);
+        // 旧逻辑会把印匣+检视条高度从可用高里扣掉；现在 UI 传 0，纸叶不再被挤没
+        let taxed = fit_scale(785.0, 520.0, paper_w, paper_h, 120.0);
+        assert!(
+            short > taxed,
+            "fit_scale still honours panels_y when given; UI must pass 0"
+        );
     }
 
     #[test]

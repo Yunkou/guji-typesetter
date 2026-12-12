@@ -1,0 +1,10 @@
+[package]
+name = "guji-pdf"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "DisplayList → PDF 写出器：零依赖，矢量路径与系统 CJK 字体名，视觉对齐 guji-svg"
+
+[dependencies]
+guji-engine = { path = "../engine" }
+guji-svg = { path = "../svg" }

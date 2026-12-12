@@ -24,6 +24,7 @@ pub const COMMENT: ImageAsset = asset!("icons/comment.svg");
 
 pub const SEAL_TRAY: ImageAsset = asset!("icons/seal_tray.svg");
 pub const EXPORT: ImageAsset = asset!("icons/export.svg");
+pub const EXPORT_PDF: ImageAsset = asset!("icons/export_pdf.svg");
 pub const SOURCE_MODE: ImageAsset = asset!("icons/source_mode.svg");
 pub const RICH_MODE: ImageAsset = asset!("icons/rich_mode.svg");
 pub const COLLAPSE: ImageAsset = asset!("icons/collapse.svg");
@@ -43,6 +44,11 @@ pub const PRESET_ANNOTATE: ImageAsset = asset!("icons/preset_annotate.svg");
 pub const PRESET_MODERN: ImageAsset = asset!("icons/preset_modern.svg");
 pub const PRESET_PLAIN: ImageAsset = asset!("icons/preset_plain.svg");
 pub const SAMPLE: ImageAsset = asset!("icons/sample.svg");
+pub const FILE_NEW: ImageAsset = asset!("icons/file_new.svg");
+pub const FILE_OPEN: ImageAsset = asset!("icons/file_open.svg");
+pub const FILE_SAVE: ImageAsset = asset!("icons/file_save.svg");
+pub const FILE_SAVE_AS: ImageAsset = asset!("icons/file_save_as.svg");
+pub const HELP: ImageAsset = asset!("icons/help.svg");
 
 /// 线宽统一的小图标；`tint` 决定墨色 / 朱色 / 淡墨。
 pub fn ui_icon(src: ImageAsset, size: f32, tint: AdaptiveColor) -> impl IntoElement {

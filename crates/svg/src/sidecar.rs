@@ -470,3 +470,119 @@ mod tests {
         assert!(parse_overlays(r#"{"tenglu":1}"#).unwrap().is_empty());
     }
 }
+
+/// Optional page / grid / margins from a sidecar. Absent fields stay `None`
+/// so the caller can keep its current defaults.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PageLayout {
+    pub columns: Option<u32>,
+    pub chars_per_column: Option<u32>,
+    pub font_size_mm: Option<f32>,
+    pub column_pitch_em: Option<f32>,
+    pub row_pitch_em: Option<f32>,
+    /// `(top, bottom, left, right)` in millimetres.
+    pub margins_mm: Option<(f32, f32, f32, f32)>,
+    /// `page.leaf.layout`: `"folded"` or `"single"`.
+    pub leaf_layout: Option<String>,
+    /// `ruling.column_lines.kind`: `"wusi"` / `"zhusi"` / `"none"`.
+    pub ruling_kind: Option<String>,
+    /// `ruling.frame.style`: `"double"` / `"double_sides"` / `"single"` / `"none"`.
+    pub frame_style: Option<String>,
+    /// `banxin.enabled`. `None` means the sidecar did not say.
+    pub banxin_enabled: Option<bool>,
+}
+
+/// Read optional layout fields from a sidecar. Missing `page` / `ruling` /
+/// `banxin` is fine — every field stays `None`. Unknown keys are ignored.
+pub fn parse_page_layout(json: &str) -> Result<PageLayout, SidecarError> {
+    let mut out = PageLayout::default();
+    let Ok(root) = parse_value(json) else {
+        // Overlays-only callers may pass broken JSON elsewhere; layout is best-effort.
+        return Ok(out);
+    };
+    let Some(obj) = root.as_object() else {
+        return Ok(out);
+    };
+
+    if let Some(page) = obj.get("page").and_then(Json::as_object) {
+        if let Some(grid) = page.get("grid").and_then(Json::as_object) {
+            out.columns = grid.get("columns").and_then(Json::as_u32);
+            out.chars_per_column = grid.get("chars_per_column").and_then(Json::as_u32);
+            out.font_size_mm = grid.get("font_size_mm").and_then(Json::as_f32);
+            out.column_pitch_em = grid.get("column_pitch_em").and_then(Json::as_f32);
+            out.row_pitch_em = grid.get("row_pitch_em").and_then(Json::as_f32);
+        }
+        if let Some(m) = page.get("margins_mm").and_then(Json::as_object) {
+            let top = m.get("top").and_then(Json::as_f32);
+            let bottom = m.get("bottom").and_then(Json::as_f32);
+            let left = m.get("left").and_then(Json::as_f32);
+            let right = m.get("right").and_then(Json::as_f32);
+            if let (Some(t), Some(b), Some(l), Some(r)) = (top, bottom, left, right) {
+                out.margins_mm = Some((t, b, l, r));
+            }
+        }
+        if let Some(leaf) = page.get("leaf").and_then(Json::as_object) {
+            out.leaf_layout = leaf.get("layout").and_then(Json::as_str).map(str::to_owned);
+        }
+    }
+
+    if let Some(ruling) = obj.get("ruling").and_then(Json::as_object) {
+        if let Some(frame) = ruling.get("frame").and_then(Json::as_object) {
+            out.frame_style = frame.get("style").and_then(Json::as_str).map(str::to_owned);
+        }
+        if let Some(lines) = ruling.get("column_lines").and_then(Json::as_object) {
+            out.ruling_kind = lines.get("kind").and_then(Json::as_str).map(str::to_owned);
+        }
+    }
+
+    if let Some(banxin) = obj.get("banxin").and_then(Json::as_object) {
+        out.banxin_enabled = banxin.get("enabled").and_then(Json::as_bool);
+    }
+
+    Ok(out)
+}
+
+impl Json {
+    fn as_u32(&self) -> Option<u32> {
+        match self {
+            Json::Number(n) if *n >= 0.0 && n.fract() == 0.0 && *n <= u32::MAX as f64 => {
+                Some(*n as u32)
+            }
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod page_layout_tests {
+    use super::*;
+
+    #[test]
+    fn parse_page_layout_reads_xinjing_grid() {
+        let json = include_str!("../../../samples/xinjing.tenglu.json");
+        let page = parse_page_layout(json).unwrap();
+        assert_eq!(page.columns, Some(9));
+        assert_eq!(page.chars_per_column, Some(20));
+        assert_eq!(page.column_pitch_em, Some(1.55));
+        assert!((page.row_pitch_em.unwrap() - 1.1).abs() < 1e-6);
+        assert_eq!(page.margins_mm, Some((32.0, 24.0, 14.0, 14.0)));
+        assert_eq!(page.leaf_layout.as_deref(), Some("folded"));
+        assert_eq!(page.ruling_kind.as_deref(), Some("wusi"));
+        assert_eq!(page.frame_style.as_deref(), Some("single"));
+        assert_eq!(page.banxin_enabled, Some(true));
+    }
+
+    #[test]
+    fn parse_page_layout_is_empty_when_page_absent() {
+        let json = include_str!("../../../samples/tongjian-juan1.tenglu.json");
+        let page = parse_page_layout(json).unwrap();
+        assert_eq!(page, PageLayout::default());
+    }
+}

@@ -7,6 +7,9 @@
 //! - `{{夹注}}` → `（夹注正文）`，括号同色而略淡
 //! - `[原>改]` → 原字紧跟改字，不加箭头和外框；原字 Deletion + line-through，改字 Number
 //! - `{侧|眉|脚N:语}` → `・批注正文`，侧批、眉批、脚注靠颜色区分
+//! - 批注写在被批文字之后、后随标点之前（`苦厄{眉5:…}。`）；投影按阅读顺序把这段后随标点
+//!   挪到批注之前（`苦厄。・…`），否则批语末尾的 `。` 与后随的 `。` 会挤成 `。。`。
+//!   源码顺序不变：这段标点与批注合成一段，写回时仍放回批注之后。
 //! - `_专名_` → 专名本身（Attr）；`《书名》` 保持（Built）
 //!
 //! 限制：NSH 普通 Editor 不能改字号、不能做真正的行内富文本布局；样式仅限 token 色、
@@ -113,12 +116,14 @@ impl RichView {
                     src = end;
                 }
                 Piece::Shown {
-                    display, source, ..
+                    display,
+                    source,
+                    kind,
                 } => {
                     let end = src + source.len();
                     if source_offset <= end {
                         let into = source_offset.saturating_sub(src);
-                        return disp + map_ratio(source, display, into);
+                        return disp + map_within_piece(kind, source, display, into, true);
                     }
                     src = end;
                     disp += display.len();
@@ -136,12 +141,14 @@ impl RichView {
             match piece {
                 Piece::Hidden(s) => src += s.len(),
                 Piece::Shown {
-                    display, source, ..
+                    display,
+                    source,
+                    kind,
                 } => {
                     let end = disp + display.len();
                     if display_offset <= end {
                         let into = display_offset.saturating_sub(disp);
-                        return src + map_ratio(display, source, into);
+                        return src + map_within_piece(kind, source, display, into, false);
                     }
                     disp = end;
                     src += source.len();
@@ -223,11 +230,12 @@ fn encode_shown(kind: &ShownKind, display: &str, _source: &str) -> String {
         ShownKind::Subheading => format!("## {}", strip_quotes(display)),
         ShownKind::Jiazhu => format!("{{{{{}}}}}", strip_parens(display)),
         ShownKind::Revision { orig_chars } => encode_revision(display, *orig_chars),
-        ShownKind::Note { kind, span } => encode_note(
-            display.strip_prefix(NOTE_MARK).unwrap_or(display),
-            *kind,
-            *span,
-        ),
+        ShownKind::Note { kind, span } => {
+            // 投影挪到批注前的后随标点，写回时放回批注之后
+            let (punct, note) = split_moved_punct(display);
+            let text = note.strip_prefix(NOTE_MARK).unwrap_or(note);
+            format!("{}{punct}", encode_note(text, *kind, *span))
+        }
         ShownKind::ProperName => format!("_{display}_"),
     }
 }
@@ -281,6 +289,42 @@ fn note_tag(kind: NoteKind) -> &'static str {
     }
 }
 
+/// 正文标点：源码里批注之后、属于正文句子的标点。
+fn is_body_punct(c: char) -> bool {
+    matches!(
+        c,
+        '。' | '，' | '、' | '；' | '：' | '！' | '？' | '」' | '』' | '）' | '》' | '〉' | '】'
+    )
+}
+
+/// 拆开批注投影 `后随标点・批注正文`：返回 (挪到前面的后随标点, `・批注正文`)。
+/// 没有挪动时前者为空。用户删掉 `・` 时整段按批注正文处理。
+fn split_moved_punct(display: &str) -> (&str, &str) {
+    if display.starts_with(NOTE_MARK) {
+        return ("", display);
+    }
+    if let Some(pos) = display.find(NOTE_MARK) {
+        let prefix = &display[..pos];
+        if !prefix.is_empty() && prefix.chars().all(is_body_punct) {
+            return (prefix, &display[pos..]);
+        }
+    }
+    ("", display)
+}
+
+/// 从 `from` 起连续的正文标点的结束字节位置。
+fn body_punct_run_end(s: &str, from: usize) -> usize {
+    let mut i = from;
+    while i < s.len() {
+        let c = s[i..].chars().next().unwrap();
+        if !is_body_punct(c) {
+            break;
+        }
+        i += c.len_utf8();
+    }
+    i
+}
+
 fn parse_note_label(label: &str) -> Option<(NoteKind, usize)> {
     let kind = if label.starts_with('侧') || label.starts_with('側') {
         NoteKind::Side
@@ -311,6 +355,44 @@ fn map_ratio(from: &str, to: &str, into_from: usize) -> usize {
         .nth((nth * tc) / fc)
         .map(|(i, _)| i)
         .unwrap_or(to.len())
+}
+
+/// 段内偏移映射。批注若把后随标点挪到了前面，标点与批注各自映射，
+/// 源码顺序仍是「批注 + 标点」。
+fn map_within_piece(
+    kind: &ShownKind,
+    source: &str,
+    display: &str,
+    into: usize,
+    from_source: bool,
+) -> usize {
+    let moved = if matches!(kind, ShownKind::Note { .. }) {
+        split_moved_punct(display).0.len()
+    } else {
+        0
+    };
+    if moved == 0 || moved > source.len() {
+        return if from_source {
+            map_ratio(source, display, into)
+        } else {
+            map_ratio(display, source, into)
+        };
+    }
+    let note_src_len = source.len() - moved;
+    let note_disp = &display[moved..];
+    let note_src = &source[..note_src_len];
+    if from_source {
+        // 边界（批注末尾 = 后随标点开头）归后随标点，它在投影里位于批注之前
+        if into < note_src_len {
+            moved + map_ratio(note_src, note_disp, into)
+        } else {
+            (into - note_src_len).min(moved)
+        }
+    } else if into < moved {
+        note_src_len + into
+    } else {
+        map_ratio(note_disp, note_src, into - moved)
+    }
 }
 
 fn sync_pieces(pieces: &[Piece], old_display: &str, new_display: &str) -> Option<Vec<Piece>> {
@@ -657,14 +739,17 @@ fn push_inline_line(
                 continue;
             }
             let (kind, span) = parse_note_label(label)?;
+            // 后随正文标点挪到批注之前显示；与批注合成一段，源码里仍在批注之后
+            let punct_end = body_punct_run_end(line, end);
+            let punct = &line[end..punct_end];
             push_shown(
                 pieces,
                 display,
-                format!("{NOTE_MARK}{text}"),
-                raw.to_owned(),
+                format!("{punct}{NOTE_MARK}{text}"),
+                line[i..punct_end].to_owned(),
                 ShownKind::Note { kind, span },
             );
-            i = end;
+            i = punct_end;
             continue;
         }
         if ch == '_' {
@@ -890,13 +975,15 @@ fn push_kind_decorations(
                 NoteKind::Side => EditorToken::Attr,
                 NoteKind::Foot => EditorToken::Keyword,
             };
-            if let Some(rest) = display.strip_prefix(NOTE_MARK) {
-                let mark_end = offset + NOTE_MARK.len_utf8();
-                push_deco(out, text, offset, mark_end, Some(token), Some(FAINT));
-                let _ = rest;
+            // 挪到前面的后随标点仍是正文，不着批注色
+            let (punct, note) = split_moved_punct(display);
+            let note_start = offset + punct.len();
+            if note.starts_with(NOTE_MARK) {
+                let mark_end = note_start + NOTE_MARK.len_utf8();
+                push_deco(out, text, note_start, mark_end, Some(token), Some(FAINT));
                 push_deco(out, text, mark_end, end, Some(token), None);
             } else {
-                push_deco(out, text, offset, end, Some(token), None);
+                push_deco(out, text, note_start, end, Some(token), None);
             }
         }
         ShownKind::ProperName => {
@@ -1098,6 +1185,79 @@ mod tests {
             .apply_display(&view.display.replace("（即觀世音菩薩）", "（即觀世音菩薩"))
             .unwrap();
         assert!(back.contains("{{即觀世音菩薩}}"));
+    }
+
+    #[test]
+    fn xinjing_rich_projection_has_no_stray_double_period_after_head_note() {
+        let src = include_str!("../../samples/xinjing.txt");
+        // 源文本保留原样：眉批写在后随句号之前
+        assert!(src.contains("{眉5:此四句為全經總綱。}。"));
+        let view = RichView::from_source(src);
+        assert!(!view.display.contains("。。"), "{:?}", view.display);
+        assert!(!view.display.lines().any(|l| l.trim() == "。。"));
+        // 后随标点按阅读顺序回到正文句子末尾，批注跟在其后
+        assert!(view.display.contains("度一切苦厄。・此四句為全經總綱。"));
+        assert!(
+            view.display
+                .contains("色即是空，・空有不二，即此句之意。空即是色")
+        );
+        assert!(
+            view.display
+                .contains("是諸法空相，・空相，謂諸法皆無自性之相。不生不滅")
+        );
+        // 不改动时写回与源文本逐字相同
+        assert_eq!(view.to_source(), src);
+        assert_eq!(view.apply_display(&view.display).as_deref(), Some(src));
+    }
+
+    #[test]
+    fn edits_around_moved_note_punctuation_write_back_in_source_order() {
+        let src = "一切苦厄{眉5:總綱。}。\n色即是空{侧4:注。}，空即是色。\n";
+        let view = RichView::from_source(src);
+        assert_eq!(
+            view.display,
+            "一切苦厄。・總綱。\n色即是空，・注。空即是色。\n"
+        );
+        assert_eq!(view.to_source(), src);
+        // 改批注正文
+        let back = view
+            .apply_display(&view.display.replace("・總綱。", "・總綱也。"))
+            .unwrap();
+        assert_eq!(back, src.replace("{眉5:總綱。}", "{眉5:總綱也。}"));
+        // 改挪到前面的后随标点：仍写回批注之后
+        let back = view
+            .apply_display(&view.display.replace("色即是空，・", "色即是空；・"))
+            .unwrap();
+        assert_eq!(back, src.replace("{侧4:注。}，", "{侧4:注。}；"));
+        // 在后随标点前的正文里改字
+        let back = view
+            .apply_display(&view.display.replace("一切苦厄", "一切諸苦厄"))
+            .unwrap();
+        assert_eq!(back, src.replace("一切苦厄", "一切諸苦厄"));
+        // 批注后没有标点：投影不变
+        let plain = RichView::from_source("苦厄{眉:注}度\n");
+        assert_eq!(plain.display, "苦厄・注度\n");
+        assert_eq!(plain.to_source(), "苦厄{眉:注}度\n");
+    }
+
+    #[test]
+    fn moved_note_punctuation_maps_offsets_both_ways() {
+        let src = "苦厄{眉5:綱。}。后\n";
+        let view = RichView::from_source(src);
+        assert_eq!(view.display, "苦厄。・綱。后\n");
+        let src_punct = src.find("}。").unwrap() + 1;
+        let disp_punct = view.display.find("。").unwrap(); // 投影里挪到前面的 `。`
+        assert_eq!(view.source_offset_to_display(src_punct), disp_punct);
+        // 投影里 `。` 的开头同时也是前一段正文的末尾，取标点内部一点来回映射
+        assert_eq!(view.display_offset_to_source(disp_punct + 1), src_punct + 1);
+        assert_eq!(view.source_offset_to_display(src_punct + 1), disp_punct + 1);
+        // 批注正文内部仍按原有比例映射，落在投影的批注段里（`・` 之后）
+        let src_note = src.find('綱').unwrap();
+        let note_disp_start = view.display.find(NOTE_MARK).unwrap();
+        let mapped = view.source_offset_to_display(src_note);
+        assert!(mapped > note_disp_start, "{mapped}");
+        let back = view.display_offset_to_source(note_disp_start + NOTE_MARK.len_utf8());
+        assert!(back >= "苦厄".len() && back < src_punct, "{back}");
     }
 
     #[test]

@@ -44,6 +44,7 @@ pub struct MarkResult {
 
 /// 在 `source` 的 `[start, end)`（UTF-8）上施加 `op`。
 /// `start`/`end` 会夹到字符边界；`end < start` 时对调。
+/// 没有选区（`start == end`）时，行内标记只插入分界符、光标落在中间，不插入占位词。
 pub fn apply_mark(source: &str, start: usize, end: usize, op: MarkOp) -> MarkResult {
     let (start, end) = normalize_range(source, start, end);
     match op {
@@ -51,15 +52,15 @@ pub fn apply_mark(source: &str, start: usize, end: usize, op: MarkOp) -> MarkRes
         MarkOp::Subheading => prefix_line(source, start, end, "## "),
         MarkOp::Colophon => prefix_line(source, start, end, "> "),
         MarkOp::Comment => prefix_line(source, start, end, "% "),
-        MarkOp::Jiazhu => wrap_inline(source, start, end, "{{", "}}", "小字"),
+        MarkOp::Jiazhu => wrap_inline(source, start, end, "{{", "}}"),
         MarkOp::Revision => wrap_revision(source, start, end),
-        MarkOp::Addition => wrap_inline(source, start, end, "[>", "]", "增"),
-        MarkOp::Deletion => wrap_inline(source, start, end, "[", ">]", "删"),
+        MarkOp::Addition => wrap_inline(source, start, end, "[>", "]"),
+        MarkOp::Deletion => wrap_inline(source, start, end, "[", ">]"),
         MarkOp::SideNote => insert_note(source, start, end, "侧"),
         MarkOp::HeadNote => insert_note(source, start, end, "眉"),
         MarkOp::FootNote => insert_note(source, start, end, "脚"),
-        MarkOp::ProperName => wrap_inline(source, start, end, "_", "_", "专名"),
-        MarkOp::BookTitle => wrap_inline(source, start, end, "《", "》", "书名"),
+        MarkOp::ProperName => wrap_inline(source, start, end, "_", "_"),
+        MarkOp::BookTitle => wrap_inline(source, start, end, "《", "》"),
     }
 }
 
@@ -127,22 +128,13 @@ fn prefix_line(source: &str, start: usize, end: usize, prefix: &str) -> MarkResu
     }
 }
 
-fn wrap_inline(
-    source: &str,
-    start: usize,
-    end: usize,
-    open: &str,
-    close: &str,
-    placeholder: &str,
-) -> MarkResult {
-    let inner = if start == end {
-        placeholder
-    } else {
-        &source[start..end]
-    };
+fn wrap_inline(source: &str, start: usize, end: usize, open: &str, close: &str) -> MarkResult {
+    // 无选区：只插分界符，不写占位词。光标若落在行首篇题 / 卷尾题前缀上，挪到前缀后，
+    // 避免空白文稿点「专名」变成 `__# 未命名`，纸面上冒出字面 `#`。
+    let (start, end) = bump_past_line_prefix(source, start, end);
+    let inner = &source[start..end];
     let wrapped = format!("{open}{inner}{close}");
-    let mut out =
-        String::with_capacity(source.len() + open.len() + close.len() + placeholder.len());
+    let mut out = String::with_capacity(source.len() + open.len() + close.len());
     out.push_str(&source[..start]);
     out.push_str(&wrapped);
     out.push_str(&source[end..]);
@@ -155,12 +147,43 @@ fn wrap_inline(
     }
 }
 
+fn bump_past_line_prefix(source: &str, start: usize, end: usize) -> (usize, usize) {
+    if start != end {
+        return (start, end);
+    }
+    let line_start = source[..start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = source[start..]
+        .find('\n')
+        .map_or(source.len(), |i| start + i);
+    let line = &source[line_start..line_end];
+    for prefix in ["## ", "# ", "> ", "% ", "##", "#", ">", "%"] {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            let after = line_start + prefix.len();
+            if start < after {
+                return (after, after);
+            }
+            let _ = rest;
+            break;
+        }
+    }
+    (start, end)
+}
+
 fn wrap_revision(source: &str, start: usize, end: usize) -> MarkResult {
-    let inner = if start == end {
-        "原"
-    } else {
-        &source[start..end]
-    };
+    if start == end {
+        // 无选区：只插分界符 `[>]`，光标在 `>` 前
+        let mut out = String::with_capacity(source.len() + 3);
+        out.push_str(&source[..start]);
+        out.push_str("[>]");
+        out.push_str(&source[end..]);
+        let caret = start + 1;
+        return MarkResult {
+            source: out,
+            caret_start: caret,
+            caret_end: caret,
+        };
+    }
+    let inner = &source[start..end];
     // 两侧同文，方便用户改右侧
     let wrapped = format!("[{inner}>{inner}]");
     let mut out = String::with_capacity(source.len() + wrapped.len());
@@ -210,11 +233,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wraps_jiazhu_and_placeholders() {
+    fn wraps_jiazhu_selection_and_empty_inserts_delimiters_only() {
         let r = apply_mark("菩薩行深", 0, 6, MarkOp::Jiazhu); // 菩薩 = 6 bytes
         assert_eq!(r.source, "{{菩薩}}行深");
         let empty = apply_mark("甲乙", 3, 3, MarkOp::Jiazhu);
-        assert_eq!(empty.source, "甲{{小字}}乙");
+        assert_eq!(empty.source, "甲{{}}乙");
+        assert_eq!(empty.caret_start, 3 + "{{".len());
+        assert_eq!(empty.caret_end, empty.caret_start);
+    }
+
+    #[test]
+    fn no_selection_never_inserts_placeholder_words() {
+        let cases = [
+            (MarkOp::Jiazhu, "甲{{}}乙"),
+            (MarkOp::Revision, "甲[>]乙"),
+            (MarkOp::Addition, "甲[>]乙"),
+            (MarkOp::Deletion, "甲[>]乙"),
+            (MarkOp::ProperName, "甲__乙"),
+            (MarkOp::BookTitle, "甲《》乙"),
+        ];
+        for (op, want) in cases {
+            let r = apply_mark("甲乙", 3, 3, op);
+            assert_eq!(r.source, want, "{op:?}");
+            for word in ["小字", "专名", "书名", "增", "删", "原"] {
+                assert!(!r.source.contains(word), "{op:?} 写入了占位词 {word}");
+            }
+        }
+        // 批注本来就不带占位词
+        assert_eq!(
+            apply_mark("甲乙", 3, 3, MarkOp::SideNote).source,
+            "甲{侧:}乙"
+        );
     }
 
     #[test]
@@ -225,7 +274,7 @@ mod tests {
         );
         assert_eq!(
             apply_mark("心無礙", 6, 6, MarkOp::Addition).source,
-            "心無[>增]礙"
+            "心無[>]礙"
         );
         assert_eq!(
             apply_mark("心無挂礙", 6, 9, MarkOp::Deletion).source,
@@ -253,6 +302,26 @@ mod tests {
         assert_eq!(r2.source, "空{侧:}。");
         let r3 = apply_mark("苦厄", 0, 6, MarkOp::FootNote);
         assert_eq!(r3.source, "苦厄{脚2:}");
+    }
+
+    #[test]
+    fn blank_proper_name_skips_heading_marker() {
+        let src = "# 未命名
+
+";
+        let out = apply_mark(src, 0, 0, MarkOp::ProperName);
+        assert!(
+            out.source.starts_with("# "),
+            "篇题标记必须留在行首：{}",
+            out.source
+        );
+        assert!(
+            !out.source.starts_with('_'),
+            "专名分界符不能插到 # 前面：{}",
+            out.source
+        );
+        assert!(out.source.contains("__"), "{}", out.source);
+        assert!(out.caret_start > 0);
     }
 
     #[test]

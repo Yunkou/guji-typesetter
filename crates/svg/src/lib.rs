@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 pub mod sidecar;
-pub use sidecar::{SidecarError, parse_overlays};
+pub use sidecar::{PageLayout, SidecarError, parse_overlays, parse_page_layout};
 
 /// 字形基线在字格里的位置（占字号的比例）。思源宋体 ascent 0.88、descent 0.12，
 /// 把字面放在字格正中。

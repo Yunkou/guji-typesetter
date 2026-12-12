@@ -25,7 +25,10 @@ use guji_engine::{
     NoteOptions, PageSpec, Point, PunctMode, RevisionMode, RulingKind, RulingSpec, Span,
     StampAnchor, StampBlend, StampSpec, parse_with_spans,
 };
-use guji_svg::{Margins, SvgOptions, XUAN_PAPER, parse_overlays, render_pages};
+use guji_pdf;
+use guji_svg::{
+    Margins, PageLayout, SvgOptions, XUAN_PAPER, parse_overlays, parse_page_layout, render_pages,
+};
 
 /// 黄金样例《心经》：源文本、侧车与印章素材都编进应用。
 pub const SAMPLE_SOURCE: &str = include_str!("../../samples/xinjing.txt");
@@ -449,6 +452,17 @@ pub const MAX_STAMP_EM: f32 = 6.0;
 pub const ROTATE_STEP_DEG: f32 = 2.0;
 pub const MAX_TILT_DEG: f32 = 30.0;
 
+/// 当前打开的文稿从哪来。
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocKind {
+    /// 内置样例（尚未另存到用户路径）。
+    Sample(Sample),
+    /// 尚未落盘的空白文稿。
+    Untitled,
+    /// 用户磁盘上的源文本（侧车是同主名的 `*.tenglu.json`）。
+    File { source_path: PathBuf },
+}
+
 /// Esc 剥掉的一层（见 [`Workspace::escape_step`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EscapeStep {
@@ -465,10 +479,18 @@ pub enum EscapeStep {
 /// 左文右纸的工作区。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
+    doc: DocKind,
+    /// 内置样例切换时仍用来取默认版式；用户文稿时保留最近一次样例的版式参数。
     sample: Sample,
     source: String,
     stamps: Vec<StampSpec>,
     assets: BTreeMap<String, String>,
+    /// 打开 / 上次保存时的源文本快照，用来判断是否有未保存修改。
+    clean_source: String,
+    /// 打开 / 上次保存时的印章快照。
+    clean_stamps: Vec<StampSpec>,
+    /// 侧车原文；保存时用来保留非 overlays 字段。内置样例打开时带上样例侧车。
+    sidecar_text: Option<String>,
     preset: Preset,
     leaf: usize,
     selected: Option<String>,
@@ -477,8 +499,10 @@ pub struct Workspace {
     layout: DocumentLayout,
     error: Option<String>,
     placed: usize,
-    /// 编辑器光标（行, UTF-16 列）；每次按当前源文本换成字节偏移
+    /// 编辑器光标 / 选区终点（行, UTF-16 列）；每次按当前源文本换成字节偏移
     caret: Option<(u32, u32)>,
+    /// 选区起点（行, UTF-16 列）。`None` 或与 [`Self::caret`] 相同表示折叠选区，只高亮光标字。
+    sel_anchor: Option<(u32, u32)>,
     /// 源文本写坏、右侧还是上一版时为真：旧版面的区间对不上新文本，不做定位
     map_stale: bool,
 }
@@ -498,28 +522,171 @@ impl Workspace {
 
     /// 工具栏切样例：换源文本、侧车印章与默认预设，回到第 1 叶，清掉选印、印匣与光标。
     pub fn open_sample(&mut self, sample: Sample) {
+        self.doc = DocKind::Sample(sample);
         self.sample = sample;
         self.source = sample.source().to_owned();
         self.stamps = parse_overlays(sample.sidecar()).expect("样例侧车必须能解析");
+        self.sidecar_text = Some(sample.sidecar().to_owned());
         self.preset = sample.default_preset();
         self.leaf = 0;
         self.selected = None;
         self.armed = None;
         self.placed = 0;
         self.caret = None;
+        self.sel_anchor = None;
+        self.mark_clean();
         self.relayout();
+    }
+
+    /// 空白文稿（尚未落盘）。版式沿用《心經》默认。
+    pub fn new_blank(&mut self) {
+        self.doc = DocKind::Untitled;
+        self.sample = Sample::Xinjing;
+        self.source = "# 未命名\n\n".to_owned();
+        self.stamps = Vec::new();
+        self.sidecar_text = None;
+        self.preset = Preset::Keben;
+        self.leaf = 0;
+        self.selected = None;
+        self.armed = None;
+        self.placed = 0;
+        self.caret = None;
+        self.sel_anchor = None;
+        self.mark_clean();
+        self.relayout();
+    }
+
+    /// 从磁盘打开用户文稿（`.txt` 或 `.tenglu.json`）。
+    pub fn load_path(&mut self, path: &Path) -> Result<(), String> {
+        let loaded = crate::document::load_document(path)?;
+        self.doc = DocKind::File {
+            source_path: loaded.source_path,
+        };
+        // 用户文稿暂以《心經》样例族为底；侧车 `page` / `ruling` / `banxin` 有值时覆盖行款。
+        self.sample = Sample::Xinjing;
+        self.source = loaded.source;
+        self.stamps = loaded.stamps;
+        self.sidecar_text = loaded.sidecar_text;
+        self.preset = Preset::Keben;
+        self.leaf = 0;
+        self.selected = None;
+        self.armed = None;
+        self.placed = 0;
+        self.caret = None;
+        self.sel_anchor = None;
+        self.mark_clean();
+        self.relayout();
+        Ok(())
+    }
+
+    /// 保存到当前路径。内置样例 / 未命名没有路径时返回 `None`，调用方应走另存。
+    pub fn save(&mut self) -> Result<Option<PathBuf>, String> {
+        match &self.doc {
+            DocKind::File { source_path } => {
+                let path = source_path.clone();
+                crate::document::save_document(
+                    &path,
+                    &self.source,
+                    &self.stamps,
+                    self.sidecar_text.as_deref(),
+                )?;
+                // 重新读回侧车文本，保证下次保存仍能保留非 overlays 字段
+                let sc = crate::document::sidecar_path_for(&path);
+                self.sidecar_text = std::fs::read_to_string(sc).ok();
+                self.mark_clean();
+                Ok(Some(path))
+            }
+            DocKind::Sample(_) | DocKind::Untitled => Ok(None),
+        }
+    }
+
+    /// 另存为：写出源文本 + 侧车，并把当前文稿切到该路径。
+    pub fn save_as(&mut self, path: &Path) -> Result<PathBuf, String> {
+        let written = crate::document::save_document(
+            path,
+            &self.source,
+            &self.stamps,
+            self.sidecar_text.as_deref(),
+        )?;
+        let sc = crate::document::sidecar_path_for(&written);
+        self.sidecar_text = std::fs::read_to_string(sc).ok();
+        self.doc = DocKind::File {
+            source_path: written.clone(),
+        };
+        self.mark_clean();
+        Ok(written)
+    }
+
+    pub fn mark_clean(&mut self) {
+        self.clean_source = self.source.clone();
+        self.clean_stamps = self.stamps.clone();
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.source != self.clean_source || self.stamps != self.clean_stamps
+    }
+
+    pub fn doc_kind(&self) -> &DocKind {
+        &self.doc
+    }
+
+    pub fn source_path(&self) -> Option<&Path> {
+        match &self.doc {
+            DocKind::File { source_path } => Some(source_path),
+            _ => None,
+        }
+    }
+
+    /// 顶栏 / 源码栏显示用的篇名。
+    pub fn document_title(&self) -> String {
+        match &self.doc {
+            DocKind::Sample(s) => s.title().to_owned(),
+            DocKind::Untitled => {
+                crate::document::title_from_source(&self.source).unwrap_or_else(|| "未命名".into())
+            }
+            DocKind::File { source_path } => crate::document::title_from_source(&self.source)
+                .unwrap_or_else(|| {
+                    source_path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("未命名")
+                        .to_owned()
+                }),
+        }
+    }
+
+    /// 另存对话框建议的文件名。
+    pub fn suggested_file_name(&self) -> String {
+        match &self.doc {
+            DocKind::File { source_path } => source_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("untitled.txt")
+                .to_owned(),
+            DocKind::Sample(s) => format!("{}.txt", s.key()),
+            DocKind::Untitled => "untitled.txt".into(),
+        }
     }
 
     pub fn current_sample(&self) -> Sample {
         self.sample
     }
 
+    /// 当前是否正显示这份内置样例（用户文稿 / 空白不算）。
+    pub fn is_showing_sample(&self, sample: Sample) -> bool {
+        matches!(self.doc, DocKind::Sample(s) if s == sample)
+    }
+
     pub fn new(source: &str, stamps: Vec<StampSpec>, assets: BTreeMap<String, String>) -> Self {
         let mut ws = Self {
+            doc: DocKind::Untitled,
             sample: Sample::Xinjing,
             source: source.to_owned(),
-            stamps,
+            stamps: stamps.clone(),
             assets,
+            clean_source: source.to_owned(),
+            clean_stamps: stamps,
+            sidecar_text: None,
             preset: Preset::Keben,
             leaf: 0,
             selected: None,
@@ -528,6 +695,7 @@ impl Workspace {
             error: None,
             placed: 0,
             caret: None,
+            sel_anchor: None,
             map_stale: false,
         };
         ws.relayout();
@@ -581,9 +749,17 @@ impl Workspace {
         Some(position_to_offset(&self.source, line, column))
     }
 
-    /// 左 → 右：编辑器光标移到 `(line, column)`（UTF-16 列）。对应的字不在当前叶就翻过去。
+    /// 左 → 右：编辑器光标移到 `(line, column)`（UTF-16 列）。折叠选区；对应的字不在当前叶就翻过去。
     pub fn set_caret(&mut self, line: u32, column: u32) {
         self.caret = Some((line, column));
+        self.sel_anchor = None;
+        self.follow_caret();
+    }
+
+    /// 左 → 右：编辑器选区。`head` 是光标；纸面高亮选区内全部对应字格。
+    pub fn set_selection(&mut self, anchor: (u32, u32), head: (u32, u32)) {
+        self.sel_anchor = Some(anchor);
+        self.caret = Some(head);
         self.follow_caret();
     }
 
@@ -601,9 +777,41 @@ impl Workspace {
         self.layout.spot_for_offset(self.cursor()?)
     }
 
-    /// 纸面要高亮的字格：光标对应的字，且在当前叶上。
+    /// 选区在源文本中的字节区间 `[start, end)`；折叠时 `start == end` 为光标偏移。
+    pub fn selection_byte_range(&self) -> Option<(usize, usize)> {
+        let (hl, hc) = self.caret?;
+        let head = position_to_offset(&self.source, hl, hc);
+        let (al, ac) = self.sel_anchor.unwrap_or((hl, hc));
+        let anchor = position_to_offset(&self.source, al, ac);
+        if anchor <= head {
+            Some((anchor, head))
+        } else {
+            Some((head, anchor))
+        }
+    }
+
+    /// 纸面要高亮的字格：选区覆盖到的字，且在当前叶上；折叠选区时与旧的单字高亮相同。
+    pub fn highlights(&self) -> Vec<&GlyphSpot> {
+        if self.map_stale {
+            return Vec::new();
+        }
+        let Some((start, end)) = self.selection_byte_range() else {
+            return Vec::new();
+        };
+        self.layout
+            .spots_for_range(start, end)
+            .into_iter()
+            .filter(|s| s.page == self.leaf)
+            .collect()
+    }
+
+    /// 纸面要高亮的字格（折叠选区 / 取光标那一格）；保留给旧调用方。
     pub fn highlight(&self) -> Option<&GlyphSpot> {
-        self.caret_spot().filter(|s| s.page == self.leaf)
+        if self.sel_anchor.is_some_and(|a| Some(a) != self.caret) {
+            self.highlights().into_iter().next()
+        } else {
+            self.caret_spot().filter(|s| s.page == self.leaf)
+        }
     }
 
     /// 右 → 左：纸面点击。印章优先（选中、拖拽、印匣落印照旧）；否则点中字就把光标
@@ -620,6 +828,7 @@ impl Workspace {
         let span = self.layout.spot_at(self.leaf, at)?.span;
         let (line, column) = offset_to_position(&self.source, span.start);
         self.caret = Some((line, column));
+        self.sel_anchor = None;
         Some((line, column, span))
     }
 
@@ -681,9 +890,14 @@ impl Workspace {
         }
     }
 
-    /// 当前样例、当前预设的版式。
+    /// 当前样例、当前预设的版式；侧车若写了 `page` / `ruling` / `banxin`，按字段覆盖默认。
     pub fn book(&self) -> BookSpec {
-        self.preset.book_for(self.sample)
+        let mut book = self.preset.book_for(self.sample);
+        if let Some(page) = self.sidecar_layout() {
+            let user_doc = !matches!(self.doc, DocKind::Sample(_));
+            apply_page_layout(&mut book, &page, self.preset, user_doc);
+        }
+        book
     }
 
     /// 当前预设的页面尺寸（含版框，引擎单位）。
@@ -691,9 +905,33 @@ impl Workspace {
         self.book().page_size()
     }
 
-    /// 当前预设的纸面留白。
+    /// 当前预设的纸面留白；用户文稿的侧车 `page.margins_mm` 有值时覆盖。
+    /// 内置样例仍走预设基准留白，避免《心經》侧车里的批注留白改掉刻本的 C1 留白。
     pub fn margins(&self) -> Margins {
-        self.preset.margins_for(self.sample)
+        let base = self.preset.margins_for(self.sample);
+        if matches!(self.doc, DocKind::Sample(_)) {
+            return base;
+        }
+        match self.sidecar_layout().and_then(|p| p.margins_mm) {
+            Some((top, bottom, left, right)) => Margins {
+                top: top * MM,
+                bottom: bottom * MM,
+                left: left * MM,
+                right: right * MM,
+            },
+            None => base,
+        }
+    }
+
+    /// 侧车里的可选版式字段；没有侧车或没有相关字段时返回 `None`。
+    fn sidecar_layout(&self) -> Option<PageLayout> {
+        let text = self.sidecar_text.as_deref()?;
+        let page = parse_page_layout(text).ok()?;
+        if page == PageLayout::default() {
+            None
+        } else {
+            Some(page)
+        }
     }
 
     /// 刻本预设。
@@ -910,6 +1148,11 @@ impl Workspace {
         render_pages(&self.layout.pages, &self.svg_options())
     }
 
+    /// 当前预设下整份 PDF（多页，一叶一页），视觉对齐 SVG。
+    pub fn render_pdf(&self) -> std::io::Result<Vec<u8>> {
+        guji_pdf::render_pages(&self.layout.pages, &self.svg_options())
+    }
+
     /// 导出：样例的每个预设各排一遍，每叶一份 SVG（`<样例>-<预设>-leaf-<n>.svg`），
     /// 另写一份侧车 `overlays`。返回写出的文件。导出不改变当前预设。
     pub fn export_all(&self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -933,6 +1176,25 @@ impl Workspace {
         written.push(path);
         Ok(written)
     }
+
+    /// 导出 PDF：每个预设一份多页 PDF（`<样例>-<预设>.pdf`）。不改变当前预设。
+    /// 测试请设 `TENGLU_EXPORT_DIR`，避免写到 `~/Documents/Tenglu`。
+    pub fn export_pdfs(&self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+        std::fs::create_dir_all(dir)?;
+        let mut written = Vec::new();
+        let key = self.sample.key();
+        for &preset in self.sample.presets() {
+            let mut ws = self.clone();
+            ws.set_preset(preset);
+            if let Some(error) = ws.error() {
+                return Err(std::io::Error::other(error.to_owned()));
+            }
+            let path = dir.join(format!("{key}-{}.pdf", preset.key()));
+            std::fs::write(&path, ws.render_pdf()?)?;
+            written.push(path);
+        }
+        Ok(written)
+    }
 }
 
 /// 全部内置印章素材：《心经》三方 + 《通鑑》六方。
@@ -944,8 +1206,62 @@ pub fn builtin_assets() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// 把印章写回侧车 `overlays` 的 JSON（`{"tenglu":1,"overlays":[…]}`），
-/// 能被 `guji_svg::parse_overlays` 原样读回。
+/// 把侧车 `page` / `ruling` / `banxin` 里有的字段盖到默认版式上；缺的字段不动。
+/// 现代整理本自有无框单页行款，只接受显式的 ruling/banxin 关闭，不改它的列数。
+fn apply_page_layout(book: &mut BookSpec, page: &PageLayout, preset: Preset, user_doc: bool) {
+    let classical = !matches!(preset, Preset::Modern);
+    // 行款：内置样例侧车若写了与硬编码一致的值，覆盖是幂等的；用户文稿按侧车改列数/列距。
+    if classical {
+        if let Some(columns) = page.columns.filter(|&c| c > 0) {
+            book.grid.columns = columns;
+        }
+        if let Some(rows) = page.chars_per_column.filter(|&c| c > 0) {
+            book.grid.chars_per_column = rows;
+        }
+        if let Some(em) = page.column_pitch_em.filter(|&v| v > 0.0) {
+            book.grid = book.grid.with_column_pitch_em(em);
+        }
+        if let Some(em) = page.row_pitch_em.filter(|&v| v > 0.0) {
+            book.grid = book.grid.with_row_pitch_em(em);
+        }
+        if user_doc && let Some(mm) = page.font_size_mm.filter(|&v| v > 0.0) {
+            let font = mm * (FONT / 7.5);
+            let col_em = book.grid.column_pitch / book.grid.font_size;
+            let row_em = book.grid.row_pitch / book.grid.font_size;
+            book.grid.font_size = font;
+            book.grid = book
+                .grid
+                .with_column_pitch_em(col_em)
+                .with_row_pitch_em(row_em);
+        }
+    }
+
+    // 版框 / 版心：只在用户文稿上覆盖，避免《心經》侧车的 single 框改掉批校本双边。
+    if user_doc {
+        if let Some(kind) = page.ruling_kind.as_deref() {
+            book.ruling.kind = match kind {
+                "zhusi" => RulingKind::Zhusi,
+                "none" => RulingKind::None,
+                _ => RulingKind::Wusi,
+            };
+        }
+        if let Some(style) = page.frame_style.as_deref() {
+            book.ruling.frame = match style {
+                "double_sides" => FrameStyle::DoubleSides,
+                "single" => FrameStyle::Single,
+                "none" => FrameStyle::None,
+                _ => FrameStyle::DoubleAll,
+            };
+        }
+        if page.banxin_enabled == Some(false) {
+            book.banxin = None;
+        }
+        if page.leaf_layout.as_deref() == Some("single") {
+            book.banxin = None;
+        }
+    }
+}
+
 /// UTF-8 字节偏移 → 编辑器位置 `(行, 行内 UTF-16 码元数)`。偏移越界或落在字中间时向前取整。
 pub fn offset_to_position(source: &str, offset: usize) -> (u32, u32) {
     let mut offset = offset.min(source.len());
@@ -984,8 +1300,18 @@ pub fn position_to_offset(source: &str, line: u32, column: u32) -> usize {
     end
 }
 
+/// 把印章写回侧车 `overlays` 的 JSON（`{"tenglu":1,"overlays":[…]}`），
+/// 能被 `guji_svg::parse_overlays` 原样读回。
 pub fn overlays_json(stamps: &[StampSpec]) -> String {
-    let mut out = String::from("{\n  \"tenglu\": 1,\n  \"overlays\": [");
+    format!(
+        "{{\n  \"tenglu\": 1,\n  \"overlays\": {}\n}}\n",
+        overlays_array_json(stamps)
+    )
+}
+
+/// 只序列化 `overlays` 数组（含方括号），供写入完整侧车时替换。
+pub fn overlays_array_json(stamps: &[StampSpec]) -> String {
+    let mut out = String::from("[");
     for (i, s) in stamps.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -1031,7 +1357,7 @@ pub fn overlays_json(stamps: &[StampSpec]) -> String {
             visible.join(", ")
         ));
     }
-    out.push_str("\n  ]\n}\n");
+    out.push_str("\n  ]");
     out
 }
 
@@ -1042,7 +1368,7 @@ fn num(v: f32) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 
-fn json_str(s: &str) -> String {
+pub fn json_str(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
@@ -1379,6 +1705,53 @@ mod tests {
     }
 
     #[test]
+    fn sidecar_grid_overrides_columns_for_user_documents() {
+        let dir = std::env::temp_dir().join(format!("tenglu-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("custom.txt");
+        std::fs::write(&src, "# 試\n\n甲乙丙丁戊己庚辛。\n").unwrap();
+        let sc = dir.join("custom.tenglu.json");
+        std::fs::write(
+            &sc,
+            "{\n  \"tenglu\": 1,\n  \"source\": \"custom.txt\",\n  \"page\": {\n    \"margins_mm\": { \"top\": 20, \"bottom\": 16, \"left\": 10, \"right\": 10 },\n    \"grid\": { \"columns\": 6, \"chars_per_column\": 12, \"font_size_mm\": 7.5, \"column_pitch_em\": 1.4, \"row_pitch_em\": 1.05 }\n  },\n  \"overlays\": []\n}\n",
+        )
+        .unwrap();
+        let mut ws = Workspace::sample();
+        ws.load_path(&src).unwrap();
+        assert_eq!(ws.book().grid.columns, 6);
+        assert_eq!(ws.book().grid.chars_per_column, 12);
+        assert!((ws.book().grid.column_pitch / ws.book().grid.font_size - 1.4).abs() < 1e-5);
+        assert!((ws.margins().top - 20.0 * MM).abs() < 1e-5);
+        let sample = Workspace::sample();
+        assert_eq!(sample.margins().top, KEBEN_MARGINS.top);
+        assert_eq!(sample.book().grid.columns, 9);
+        // 顺手写出一份可截图的 SVG，证明用户侧车行款已生效
+        let shots = std::path::PathBuf::from("/Users/coco/Workspace/guji-shots");
+        let _ = std::fs::create_dir_all(&shots);
+        let svg = ws.render_svgs();
+        assert!(!svg.is_empty());
+        std::fs::write(shots.join("item5-sidecar-layout-6col.svg"), &svg[0]).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_pdfs_writes_one_pdf_per_preset() {
+        let dir = std::env::temp_dir().join(format!("tenglu-pdf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = Workspace::sample();
+        let files = ws.export_pdfs(&dir).unwrap();
+        assert!(!files.is_empty());
+        for path in &files {
+            assert_eq!(path.extension().and_then(|e| e.to_str()), Some("pdf"));
+            let bytes = std::fs::read(path).unwrap();
+            assert!(bytes.starts_with(b"%PDF"), "{path:?}");
+            assert!(bytes.windows(5).any(|w| w == b"%%EOF"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn export_writes_every_preset_and_the_overlays() {
         let dir = std::env::temp_dir().join(format!("tenglu-export-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1457,6 +1830,24 @@ mod tests {
         let small = *ws.highlight().unwrap();
         assert_eq!(spot_text(&ws, &small), "即");
         assert!(small.bounds.width < FONT);
+    }
+
+    #[test]
+    fn selection_highlights_every_glyph_in_the_source_range() {
+        let mut ws = Workspace::sample();
+        // 「觀自在菩薩」在正文里连续排成多格
+        let (line, col0) = position_of(&ws, "觀自在菩薩", false);
+        let start = position_to_offset(ws.source(), line, col0);
+        let end = start + "觀自在菩薩".len();
+        let (_, col_end) = offset_to_position(ws.source(), end);
+        ws.set_selection((line, col0), (line, col_end));
+        let spots = ws.highlights();
+        let texts: Vec<&str> = spots.iter().map(|s| spot_text(&ws, s)).collect();
+        assert_eq!(texts, ["觀", "自", "在", "菩", "薩"], "{texts:?}");
+        // 折叠选区仍只高亮光标那一格
+        ws.set_caret(line, col0);
+        assert_eq!(spot_text(&ws, ws.highlight().unwrap()), "觀");
+        assert_eq!(ws.highlights().len(), 1);
     }
 
     #[test]
@@ -1883,5 +2274,66 @@ mod tests {
         assert!(w.click(Point { x: 1.0, y: 1.0 }).is_none());
         assert!(w.selected().is_none());
         assert_eq!(w.cursor(), before);
+    }
+
+    #[test]
+    fn dirty_after_source_or_stamp_edit_and_clean_after_save() {
+        let dir = std::env::temp_dir().join(format!(
+            "tenglu-dirty-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut ws = Workspace::sample();
+        assert!(!ws.is_dirty());
+        assert!(matches!(ws.doc_kind(), DocKind::Sample(Sample::Xinjing)));
+
+        ws.set_source(&format!("{}\n", ws.source()));
+        assert!(ws.is_dirty(), "改源文本应标脏");
+        ws.open_sample(Sample::Xinjing);
+        assert!(!ws.is_dirty(), "重新打开样例应干净");
+
+        // 拖章
+        let c = ws
+            .layout()
+            .pages
+            .iter()
+            .flat_map(|p| p.stamps())
+            .find(|s| s.id == "yinshou")
+            .unwrap()
+            .center;
+        assert!(ws.press(c));
+        ws.drag_selected(2.0, 0.0);
+        assert!(ws.is_dirty(), "挪印应标脏");
+
+        let path = dir.join("copy.txt");
+        ws.save_as(&path).unwrap();
+        assert!(!ws.is_dirty());
+        assert!(matches!(ws.doc_kind(), DocKind::File { .. }));
+        assert!(dir.join("copy.tenglu.json").exists());
+
+        // 再改再保存
+        ws.set_source(&ws.source().replace("觀自在", "觀自在菩薩"));
+        assert!(ws.is_dirty());
+        assert_eq!(ws.save().unwrap().as_deref(), Some(path.as_path()));
+        assert!(!ws.is_dirty());
+
+        let mut again = Workspace::sample();
+        again.load_path(&path).unwrap();
+        assert!(!again.is_dirty());
+        assert_eq!(again.source(), ws.source());
+        assert_eq!(again.stamps().len(), ws.stamps().len());
+
+        again.new_blank();
+        assert!(!again.is_dirty());
+        assert!(matches!(again.doc_kind(), DocKind::Untitled));
+        assert_eq!(again.document_title(), "未命名");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

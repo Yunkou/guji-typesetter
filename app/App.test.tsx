@@ -19,12 +19,16 @@ const HINT = "点纸面上的字，或在左侧移动光标";
 test("mounts the single-row header, the desk and the footer", async () => {
   const app = await launch();
   expect(app.texts()).toContain("誊录");
+  for (const label of ["新建", "打开", "保存", "另存"]) {
+    expect(app.texts()).toContain(label);
+  }
   for (const label of ["《心經》", "《通鑑・敘》", "《通鑑・卷一》"]) {
     expect(app.texts()).toContain(label);
   }
-  for (const label of ["刻本", "批校", "现代", "白文", "印匣", "导出 SVG"]) {
+  for (const label of ["刻本", "批校", "现代", "白文", "印匣", "导出 SVG", "导出 PDF"]) {
     expect(app.texts()).toContain(label);
   }
+  expect(app.shows("label:快捷键")).toBe(true);
   await app.waitFor("刻本 · 共 1 叶 · 印 3 方");
   expect(app.texts()).toContain("第 1 / 1 叶");
   expect(app.texts()).toContain(HINT);
@@ -378,6 +382,52 @@ test("Cmd/Ctrl+E exports the SVGs", async () => {
   );
 });
 
+test("exports the PDFs and reports it in the footer", async () => {
+  const app = await launch();
+  await app.press("导出 PDF");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.startsWith("刻本 · 共 1 叶 · 印 3 方 · 已导出 ")),
+  );
+});
+
+test("Cmd/Ctrl+Shift+E exports the PDFs", async () => {
+  const app = await launch();
+  await app.keyboard.press("mod+shift+e");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.startsWith("刻本 · 共 1 叶 · 印 3 方 · 已导出 ")),
+  );
+});
+
+test("shows file actions in the header", async () => {
+  const app = await launch();
+  for (const label of ["新建", "打开", "保存", "另存"]) {
+    expect(app.texts()).toContain(label);
+  }
+});
+
+test("新建 makes a blank document without a dirty dialog when clean", async () => {
+  const app = await launch();
+  await app.press("新建");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("未命名")));
+  expect(app.texts().some((t) => t.includes("已新建空白文稿"))).toBe(true);
+});
+
+test("dirty sample switch asks before discarding", async () => {
+  const app = await launch();
+  // 改源文本标脏：点夹注插入占位
+  await app.press("夹注");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("未保存")));
+  let asked = false;
+  app.onDialog((dialog) => {
+    asked = true;
+    expect(dialog.title ?? "").toContain("未保存");
+    return "不保存";
+  });
+  await app.press("《通鑑・敘》");
+  await app.waitUntil(() => asked);
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("通鑑紀事本末敘")));
+});
+
 // ── 窗口自适应与可拖分栏 ──
 test("the paper keeps scaling with the window instead of stopping at 100%", async () => {
   const app = await launch();
@@ -422,16 +472,43 @@ test("double pressing the split handle restores the default width", async () => 
 
 test("shows the edit toolbar with mark tools", async () => {
   const app = await launch();
+  // 工具栏收成一行、只留图标；名字在无障碍标签里
+  expect(app.shows("id:edit-toolbar")).toBe(true);
   for (const label of ["撤销", "重做", "查找", "篇题", "夹注", "校改", "侧批", "专名", "书名"]) {
-    expect(app.texts()).toContain(label);
+    expect(app.shows(`label:${label}`)).toBe(true);
   }
-  // 空选区点「夹注」插入 {{小字}}；底栏字符数应增加
-  const before = app.texts().find((t) => t.includes("字符")) ?? "";
-  await app.press("夹注");
-  await app.waitUntil(() => {
-    const after = app.texts().find((t) => t.includes("字符")) ?? "";
-    return after !== before && after.includes("字符");
-  });
+  // 空选区点「夹注」只插 {{}}，不写占位词「小字」；底栏字符数增加 4
+  const chars = () => app.texts().find((t) => t.includes("字符")) ?? "";
+  const before = chars();
+  await app.press("label:夹注");
+  await app.waitUntil(() => chars() !== before);
+  expect(app.texts().some((t) => t.includes("小字"))).toBe(false);
+  const count = (s: string) => Number((s.match(/(\d+) 字符/) ?? [])[1] ?? NaN);
+  expect(count(chars())).toBe(count(before) + 4);
+});
+
+test("no-selection 专名 inserts __ without the placeholder word", async () => {
+  const app = await launch();
+  const chars = () => app.texts().find((t) => t.includes("字符")) ?? "";
+  const before = chars();
+  await app.press("label:专名");
+  await app.waitUntil(() => chars() !== before);
+  const count = (s: string) => Number((s.match(/(\d+) 字符/) ?? [])[1] ?? NaN);
+  // 只多了两个下划线
+  expect(count(chars())).toBe(count(before) + 2);
+});
+
+test("find bar takes a typed query and counts matches", async () => {
+  const app = await launch();
+  expect(app.shows("id:find-bar")).toBe(false);
+  await app.press("label:查找");
+  await app.waitUntil(() => app.shows("id:find-bar"));
+  await app.type("id:find-input", "菩薩");
+  await app.waitUntil(() => app.texts().some((t) => /^\d+ 处$/.test(t)));
+  expect(app.value("id:find-input")).toBe("菩薩");
+  await app.press("label:下一处");
+  await app.press("label:关闭查找");
+  await app.waitUntil(() => !app.shows("id:find-bar"));
 });
 
 test("switches between source and rich editor modes", async () => {
@@ -445,4 +522,14 @@ test("switches between source and rich editor modes", async () => {
   await app.press("源码");
   await app.waitUntil(() => app.texts().includes("源码"));
   expect(app.texts()).toContain("收起源码");
+});
+
+test("opens the shortcut help panel from the header", async () => {
+  const app = await launch();
+  await app.press("label:快捷键");
+  await app.waitFor("⌘/Ctrl+N");
+  expect(app.texts()).toContain("新建空白文稿");
+  expect(app.texts()).toContain("下一叶（编辑时不抢）");
+  await app.press("关闭快捷键说明");
+  await app.waitUntil(() => !app.texts().includes("⌘/Ctrl+N"));
 });
